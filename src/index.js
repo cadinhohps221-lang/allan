@@ -53,7 +53,8 @@ async function runAi(env, {important = true, messages, maxTokens = 500, temperat
   for (const model of models) {
     try {
       const r = await env.AI.run(model, {messages, max_tokens: maxTokens, temperature});
-      const text = String(r.response || "").trim();
+      const raw = r.response ?? r.result ?? "";
+      const text = (typeof raw === "string" ? raw : JSON.stringify(raw)).trim();
       if (text) return {text, usage: aiUsage(model, JSON.stringify(messages), text)};
     } catch { /* reserva/fallback determinístico */ }
   }
@@ -161,7 +162,7 @@ async function generalKnowledgeReply(env, store, text){
       const allowed=new Set(usableEntries.map(e=>String(e.id)));
       let cited=Array.isArray(parsed?.fontes)?parsed.fontes.map(String).filter(id=>allowed.has(id)):[];
       if(!cited.length) cited=[...allowed].filter(id=>result.text.includes(id));
-      const candidate=aiTextValue(parsed?.resposta)||result.text;
+      const candidate=(aiTextValue(parsed?.resposta)||result.text).replace(/\[object Object\]/g,"").trim();
       const txt=validateGeneralAiText(candidate,text);
       // Regra dinâmica só sai da IA com fonte citada; conversa geral pode
       // responder sem citar, e fonte citada é anexada para conferência.

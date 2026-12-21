@@ -254,7 +254,7 @@ test("base operacional não libera regra dinâmica e resposta objeto não vira [
   const { env } = fakeSupabase({ knowledgeRows: rows });
   env.AI = { run: async (model) => model === "@cf/baai/bge-m3"
     ? { data:[Array(1024).fill(0.01)] }
-    : { response: JSON.stringify({ resposta:{ texto:"A ordem começa pelo Help Card atual e depois o módulo vivo do banco." }, fontes:["kb-precedencia"] }) } };
+     : { response: { resposta:{ texto:"A ordem começa pelo Help Card atual e depois o módulo vivo do banco." }, fontes:["kb-precedencia"] } } };
   let r = await worker.fetch(req("/api/general-message", { text:"como usar o FGTS?" }), env);
   let j = await r.json();
   assert.equal(j.mode, "dynamic-guard");

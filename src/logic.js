@@ -393,7 +393,7 @@ export function dynamicGuardReply({includeApply=true}={}){
   return lines.join("\n");
 }
 export function validateGeneralAiText(txt, sourceText=""){
-  let t=String(txt||"").trim().replace(/^#{1,6}\s*/gm,"");
+  let t=String(txt||"").replace(/\[object Object\]/g,"").trim().replace(/^#{1,6}\s*/gm,"");
   if(!t) return "";
   if(/aprov\w* garantid|garanto|prometo|com certeza (vai|sera) aprov|taxa garantida/.test(norm(t))) return "";
   const source=norm(sourceText);
@@ -522,7 +522,7 @@ export function clientsOverview(clients){
 // Valida a saída da IA antes de mostrar: a extração determinística é a fonte
 // de verdade. IA que promete, inventa taxa/valor ou se alonga é descartada.
 export function validateAiText(txt, data){
-  let t=String(txt||"").trim().replace(/^#{1,6}\s*/gm,"");
+  let t=String(txt||"").replace(/\[object Object\]/g,"").trim().replace(/^#{1,6}\s*/gm,"");
   if(!t) return "";
   if(/aprov\w* garantid|garanto|prometo|com certeza (vai|sera) aprov|taxa garantida/.test(norm(t))) return "";
   if(/\d+[.,]\d+\s*%/.test(t)) return ""; // taxa percentual nunca vem da IA sem fonte
