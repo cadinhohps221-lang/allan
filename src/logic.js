@@ -211,7 +211,10 @@ export function ficha(d){
 export function whatsappMsg(d){
   const p=pendencias(d); const first=d.nome?", "+d.nome.split(" ")[0]:"";
   if(!p.length)
-    return `Olá${first}! Recebi tudo o que faltava. ✅\nVou conferir e te retorno com o próximo passo.`;
+    return [`Olá${first}! Recebi tudo o que faltava. ✅`,"",
+      "1. Documentos e informações recebidos.",
+      "2. Vou conferir tudo com calma.",
+      "3. Te retorno por aqui com o próximo passo."].join("\n");
   return [`Olá${first}! Para avançarmos com seu processo, ainda preciso de:`,"",
     ...p.map((x,i)=>`${i+1}. ${x}`),"",
     "Pode me enviar por aqui, por favor?"].join("\n");

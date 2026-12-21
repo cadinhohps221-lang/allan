@@ -1,6 +1,7 @@
 import { HTML } from "./ui.js";
 import { emptyClient, extract, classifyDoc, pendencias, progress, correlate, ficha, whatsappMsg, norm, normalizeClientData, detectIntent, dynamicAnswer, analystReply, clientsOverview, divergences, validateAiText, phaseOf, okItems, nextQuestion } from "./logic.js";
 
+const capFirst = s => s ? s[0].toUpperCase()+s.slice(1) : s;
 const json = (o, status=200) => new Response(JSON.stringify(o), {status, headers:{"content-type":"application/json; charset=utf-8"}});
 export const SETUP = "Configuração do Cloudflare: no Worker allank, em Settings > Bindings, adicione um banco D1 com o nome DB (crie o banco se ainda não existir) e faça redeploy. As tabelas são criadas automaticamente no primeiro acesso; não precisa rodar migration manualmente. Workers AI com nome AI é opcional.";
 const SCHEMA = [
@@ -47,7 +48,7 @@ const AI_SYSTEM = [
 async function aiReply(env, {question, deterministic, data, history=[], clients=[], intent}){
   // Intenções em que a resposta determinística já é completa e segura:
   // IA não entra (não pode inventar regra nem estragar ficha/mensagem copiável).
-  if(!env.AI||["dynamic","ficha","whatsapp"].includes(intent)) return deterministic;
+  if(!env.AI||["dynamic","ficha","whatsapp","list"].includes(intent)) return deterministic;
   const context={
     cliente:data?{...data,docs:(data.docs||[]).map(d=>({documento:d.title,recebido:d.done}))}:null,
     fase:data?phaseOf(data):undefined,
@@ -70,6 +71,12 @@ async function aiReply(env, {question, deterministic, data, history=[], clients=
     }catch{ /* tenta o próximo modelo; sem IA, fallback determinístico */ }
   }
   return deterministic;
+}
+async function recordExchange(env, clientId, operator, userText, reply){
+  await env.DB.prepare("INSERT INTO messages(client_id,role,operator,text) VALUES(?,?,?,?)")
+    .bind(clientId,"user",String(operator||""),userText).run();
+  await env.DB.prepare("INSERT INTO messages(client_id,role,operator,text) VALUES(?,?,?,?)")
+    .bind(clientId,"assistant","",reply).run();
 }
 async function recentHistory(env, clientId){
   if(!clientId) return [];
@@ -120,14 +127,38 @@ export default {
         const fields={...textFields,...fileFields};
         const intent=detectIntent(text,files.length>0);
         const clients=await allClients(env);
+        // Pergunta global responde SÓ a lista global numerada, mesmo dentro da
+        // conversa de um cliente: sem repetir o cartão/ficha dele, sem afirmar
+        // registro/atualização e sem alterar dado nenhum. A troca fica gravada
+        // na conversa aberta só para a tela não perder a resposta.
+        if(!files.length&&intent==="list"){
+          const reply=clientsOverview(clients);
+          const current=body.clientId?clients.find(c=>c.id===+body.clientId):null;
+          if(current){ await recordExchange(env,current.id,body.operator,text,reply);
+            return json({clientId:current.id,reply}); }
+          return json({clientId:null,reply});
+        }
+        // Regra dinâmica em forma de pergunta responde SÓ o guard + próximo
+        // passo, sem cartão do cliente e sem registrar nada (banco citado na
+        // pergunta é contexto, não atualização de cadastro).
+        const infoKeys=Object.keys(fields).filter(k=>k!=="nome");
+        if(!files.length&&intent==="dynamic"&&infoKeys.every(k=>k==="banco")){
+          const current=body.clientId?clients.find(c=>c.id===+body.clientId):null;
+          const corr=current?null:correlate(clients,fields,combined);
+          const ctx=current||(corr?.status==="linked"?corr.client:null);
+          const reply=dynamicAnswer(ctx?{...ctx.data,...(fields.banco?{banco:fields.banco}:{})}:(fields.banco?{banco:fields.banco}:null));
+          if(ctx){ await recordExchange(env,ctx.id,body.operator,text,reply);
+            return json({clientId:ctx.id,reply}); }
+          return json({clientId:null,reply});
+        }
         let target=null, action="";
         if(body.confirmClientId!==undefined&&body.confirmClientId!==null){
-          if(+body.confirmClientId>0){ target=clients.find(c=>c.id===+body.confirmClientId); action="vinculado ao cliente confirmado por você, sem duplicar."; }
+          if(+body.confirmClientId>0){ target=clients.find(c=>c.id===+body.confirmClientId); action="vinculado ao cliente confirmado por você, sem duplicar"; }
         } else if(body.clientId){
           target=clients.find(c=>c.id===+body.clientId);
           // Mesmo dentro de uma conversa: se identificadores apontam forte para outro cliente, correlaciona lá.
           const corr=correlate(clients,fields,combined);
-          if(corr.status==="linked"&&corr.client.id!==body.clientId){ target=corr.client; action=`informação reconhecida como de ${target.data.nome||"outro cliente"} (${corr.why.join(", ")}); atualizei lá, sem duplicar.`; }
+          if(corr.status==="linked"&&corr.client.id!==body.clientId){ target=corr.client; action=`informação reconhecida como de ${target.data.nome||"outro cliente"} (${corr.why.join(", ")}), tratada na conversa dele, sem duplicar`; }
           else if(corr.status==="doubt"&&corr.candidates.some(c=>c.client.id!==body.clientId)){
             return json({needsConfirmation:true,reply:"Encontrei possível correspondência com outro cliente. Confirme para eu não misturar nem duplicar:",
               candidates:corr.candidates.map(c=>({id:c.client.id,nome:c.client.data.nome}))});
@@ -138,29 +169,33 @@ export default {
             return json({needsConfirmation:true,reply:"Não tenho certeza de qual cliente é. Confirme para eu não duplicar nem misturar:",
               candidates:corr.candidates.map(c=>({id:c.client.id,nome:c.client.data.nome}))});
           }
-          if(corr.status==="linked"){ target=corr.client; action=`reconheci o cliente existente (${corr.why.join(", ")}) e atualizei na conversa dele, sem criar cliente novo.`; }
+          if(corr.status==="linked"){ target=corr.client; action=`reconheci o cliente existente (${corr.why.join(", ")}), sem criar cliente novo`; }
         }
         const isQuestion=!files.length&&["question","list","dynamic"].includes(intent)&&Object.keys(fields).length<=1;
         if(!target){
           if(isQuestion||intent==="list"){
-            let reply=intent==="dynamic"?dynamicAnswer(null)+"\n\n"+clientsOverview(clients):clientsOverview(clients);
+            let reply=clientsOverview(clients);
             reply=await aiReply(env,{question:text,deterministic:reply,data:null,clients,intent});
             return json({clientId:null,reply});
           }
           const data={...emptyClient(),...fields};
           const r=await env.DB.prepare("INSERT INTO clients(data) VALUES(?)").bind(JSON.stringify(data)).run();
-          target={id:r.meta.last_row_id,data}; action="não encontrei correspondência, então criei um cliente novo.";
+          target={id:r.meta.last_row_id,data}; action="não encontrei correspondência, então criei um cliente novo";
         }
         // Divergências antes de aplicar: documento x cadastro, texto x cadastro.
         const divs=target?[...divergences(target.data,fileFields,"documento"),
           ...divergences({...target.data,...fileFields},textFields,"texto")]:[];
         const infoFields=Object.keys(fields).filter(k=>k!=="nome");
-        const consultOnly=target&&!files.length&&["status","dynamic","ficha","whatsapp","question"].includes(intent)&&!infoFields.length;
+        const consultOnly=target&&!files.length&&["status","dynamic","ficha","whatsapp","question","list"].includes(intent)&&!infoFields.length;
+        // Consulta NUNCA afirma registro/atualização: sem ação executada na
+        // resposta e sem regravar o cliente. Só informação/documento de
+        // verdade gera "registrada e triagem atualizada".
+        let applied=false;
         if(target&&!consultOnly){
           for(const [k,v] of Object.entries(fields)) if(v) target.data[k]=v;
-          if(!action) action="informação registrada e triagem atualizada.";
-        } else if(target&&consultOnly){
-          action="consulta respondida com o cadastro atual, sem alterar a triagem nem duplicar cliente.";
+          applied=true;
+          action=action?capFirst(action)+"; informação registrada e triagem atualizada."
+                       :"Informação registrada e triagem atualizada.";
         }
         const fileNotes=[];
         for(const f of files){
@@ -169,10 +204,10 @@ export default {
             fileNotes.push(`${f.name}: identificado como “${doc?.title||type}”, pendência baixada.`); }
           else fileNotes.push(`${f.name}: recebido, mas tipo não identificado com segurança; pendência mantida para conferência.`);
         }
-        if(/documentos recebidos e conferidos/i.test(text)){
+        if(!consultOnly&&/documentos recebidos e conferidos/i.test(text)){
           for(const d of target.data.docs) if(norm(text).includes(norm(d.title).split(" ")[0])) d.done=true;
         }
-        await saveClient(env,target.id,target.data);
+        if(applied||files.length) await saveClient(env,target.id,target.data);
         const userText=text||files.map(f=>"[arquivo] "+f.name).join("\n");
         const ins=await env.DB.prepare("INSERT INTO messages(client_id,role,operator,text) VALUES(?,?,?,?)")
           .bind(target.id,"user",String(body.operator||""),userText).run();
@@ -182,14 +217,15 @@ export default {
         }
         const history=await recentHistory(env,target.id);
         let reply;
-        if(intent==="dynamic"&&consultOnly){
-          reply=dynamicAnswer(target.data)+"\n\n"+analystReply({data:target.data,action});
+        if(intent==="dynamic"){
+          // Só o guard + próximo passo, sem cartão completo do cliente.
+          reply=dynamicAnswer(target.data)+(applied?`\n\nAção executada: ${action}`:"");
         } else if(intent==="ficha"){
           reply="Ficha CRM CB pronta para conferir e copiar (nada foi lançado):\n\n"+ficha(target.data);
         } else if(intent==="whatsapp"){
           reply="Mensagem de WhatsApp pronta para copiar (nada foi enviado):\n\n"+whatsappMsg(target.data);
         } else {
-          reply=analystReply({data:target.data,action,fileNotes,divs});
+          reply=analystReply({data:target.data,action:consultOnly?"":action,fileNotes,divs:consultOnly?[]:divs});
         }
         reply=await aiReply(env,{question:text,deterministic:reply,data:target.data,history,clients,intent});
         await env.DB.prepare("INSERT INTO messages(client_id,role,operator,text) VALUES(?,?,?,?)").bind(target.id,"assistant","",reply).run();

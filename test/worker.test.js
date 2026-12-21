@@ -125,7 +125,9 @@ test("edição manual na Triagem salva, baixa pendências, persiste e fica 100%"
   r=await worker.fetch(req("/api/clients/"+clientId+"/copy?kind=ficha"),env);
   assert.match((await r.json()).text,/1\. Cliente: Juliana Teste Pereira/);
   r=await worker.fetch(req("/api/clients/"+clientId+"/copy?kind=whatsapp"),env);
-  assert.match((await r.json()).text,/Recebi tudo o que faltava/);
+  const whats=(await r.json()).text;
+  assert.match(whats,/Recebi tudo o que faltava/);
+  assert.match(whats,/\n1\. Documentos e informações recebidos\./); // prévia WhatsApp numerada mesmo 100%
 
   // Cliente inexistente não finge salvar.
   r=await worker.fetch(req("/api/clients/999/save",{data}),env);
@@ -148,13 +150,29 @@ test("inteligência: pergunta livre, status, dinâmico sem fonte, ficha/WhatsApp
   // Como está a Juliana: correlaciona, não duplica, não altera triagem.
   j=await send({text:"como está a Juliana?"});
   assert.equal(j.clientId,julianaId);
-  assert.match(j.reply,/consulta respondida com o cadastro atual/);
+  assert.doesNotMatch(j.reply,/registrada e triagem atualizada|Ação executada/); // consulta não afirma registro
 
   // Pergunta livre no Novo chat: lista numerada, sem criar cliente.
   j=await send({text:"quais clientes ainda têm pendência?"});
   assert.equal(j.clientId,null);
   assert.match(j.reply,/Situação atual dos clientes:\n1\. /);
   assert.match(j.reply,/Juliana Teste Pereira/);
+
+  // Regressão teste ao vivo: pergunta global DENTRO da conversa da Juliana
+  // responde só a lista global numerada, sem cartão/ficha dela e sem afirmar
+  // registro/atualização.
+  j=await send({clientId:julianaId,text:"quais clientes ainda têm pendência?"});
+  assert.equal(j.clientId,julianaId);
+  assert.match(j.reply,/^Situação atual dos clientes:\n1\. /);
+  assert.doesNotMatch(j.reply,/Situação atual: Juliana|O que já está ok|FICHA CRM CB|registrada e triagem atualizada|Leitura do analista/);
+
+  // Regressão: taxa/FGTS dentro da conversa responde só o guard + próximo
+  // passo, sem cartão completo da Juliana e sem alterar o cadastro.
+  j=await send({clientId:julianaId,text:"qual a taxa e a parcela? pode usar o FGTS?"});
+  assert.equal(j.clientId,julianaId);
+  assert.match(j.reply,/não localizado nas fontes atuais/);
+  assert.match(j.reply,/Próximo passo:/);
+  assert.doesNotMatch(j.reply,/Situação atual:|O que já está ok|Pendências \(|registrada e triagem atualizada/);
 
   // Taxa/FGTS sem fonte: guard determinístico, mesmo com IA tentando inventar.
   let aiCalled=false;

@@ -47,6 +47,9 @@ test("ficha CRM CB e mensagem WhatsApp em lista numerada, sem inventar",()=>{
     docs:d.docs.map(x=>({...x,done:true}))};
   assert.match(ficha(full),/Pendências: nenhuma ✓/);
   assert.match(whatsappMsg(full),/Recebi tudo o que faltava/);
+  assert.match(whatsappMsg(full),/\n1\. Documentos e informações recebidos\./);
+  assert.match(whatsappMsg(full),/\n2\. Vou conferir/);
+  assert.match(whatsappMsg(full),/\n3\. Te retorno/);
 });
 
 import { detectIntent, isDynamicQuestion, dynamicAnswer, analystReply, clientsOverview,
