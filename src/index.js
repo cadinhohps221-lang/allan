@@ -184,7 +184,7 @@ async function generalKnowledgeReply(env, store, text){
       let cited=Array.isArray(parsed?.fontes)?parsed.fontes.map(String).filter(id=>allowed.has(id)):[];
       if(!cited.length) cited=[...allowed].filter(id=>result.text.includes(id));
       const candidate=(aiTextValue(parsed?.resposta)||result.text).replace(/\[object Object\]/g,"").trim();
-      const txt=validateGeneralAiText(candidate.replace(/\n+Fontes da base:[\s\S]*$/,""),text);
+      const txt=validateGeneralAiText(candidate.replace(/\n+Fontes da base:[\s\S]*$/,"").replace(/\nFontes:.*$/gm,"").replace(/\[id=[^\]]+\]/g,""),text);
       // Regra dinâmica só sai da IA com fonte citada; conversa geral pode
       // responder sem citar, e fonte citada é anexada para conferência.
       if(txt&&(cited.length||!dynamic)){
