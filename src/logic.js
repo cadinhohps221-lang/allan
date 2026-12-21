@@ -422,7 +422,7 @@ export function validateGeneralAiText(txt, sourceText=""){
   let t=String(txt||"").replace(/\[object Object\]/g,"").trim().replace(/^#{1,6}\s*/gm,"");
   if(!t) return "";
   if(/aprov\w* garantid|garanto|prometo|com certeza (vai|sera) aprov|taxa garantida/.test(norm(t))) return "";
-  if(/como posso ajuda|primeira coisa que voce precisa (resolver|discutir)|prazer trabalhar com voce|estou aqui para (te |lhe )?ajudar|como posso ser util|em que posso ajudar/.test(norm(t))) return "";
+  if(/como posso (te |lhe )?ajuda|posso te ajudar hoje|primeira coisa que voce precisa (resolver|discutir)|prazer trabalhar com voce|estou aqui para (te |lhe )?ajudar|como posso ser util|em que posso (te |lhe )?ajudar/.test(norm(t))) return "";
   const source=norm(sourceText);
   for(const m of t.matchAll(/\d+[.,]\d+\s*%/g)) if(!source.includes(norm(m[0]))) return "";
   for(const m of t.matchAll(/r\$\s*[\d.]+/gi)) if(!source.includes(norm(m[0]))) return "";
@@ -566,7 +566,7 @@ export function validateAiText(txt, data){
   let t=String(txt||"").replace(/\[object Object\]/g,"").trim().replace(/^#{1,6}\s*/gm,"");
   if(!t) return "";
   if(/aprov\w* garantid|garanto|prometo|com certeza (vai|sera) aprov|taxa garantida/.test(norm(t))) return "";
-  if(/como posso ajuda|primeira coisa que voce precisa (resolver|discutir)|prazer trabalhar com voce|estou aqui para (te |lhe )?ajudar|como posso ser util|em que posso ajudar/.test(norm(t))) return "";
+  if(/como posso (te |lhe )?ajuda|posso te ajudar hoje|primeira coisa que voce precisa (resolver|discutir)|prazer trabalhar com voce|estou aqui para (te |lhe )?ajudar|como posso ser util|em que posso (te |lhe )?ajudar/.test(norm(t))) return "";
   if(/\d+[.,]\d+\s*%/.test(t)) return ""; // taxa percentual nunca vem da IA sem fonte
   const allowed=new Set([data?.renda,data?.valorImovel,data?.entrada,data?.fgts].filter(Boolean).map(v=>String(Number(v))));
   for(const m of t.matchAll(/r\$\s*([\d.]+)/gi)){

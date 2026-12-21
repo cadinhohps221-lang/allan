@@ -88,6 +88,7 @@ test("intenção: status, ficha, WhatsApp, lista e regra dinâmica",()=>{
   assert.equal(validateGeneralAiText("Qual é a primeira coisa que você precisa resolver ou discutir hoje?"),"");
   assert.equal(validateGeneralAiText("É um prazer trabalhar com você."),"");
   assert.equal(validateGeneralAiText("De nada! Estou aqui para te ajudar no que precisar."),"");
+  assert.equal(validateGeneralAiText("E aí, Cadinho! Como posso te ajudar hoje?"),"");
   assert.equal(classifyContext({text:"como usar o fgts",fields:extract("como usar o fgts")}).context,"general");
   assert.equal(classifyContext({text:"Cliente Ana Silva Teste, telefone (81) 93333-3333",
     fields:extract("Cliente Ana Silva Teste, telefone (81) 93333-3333")}).context,"client");
