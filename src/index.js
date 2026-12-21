@@ -133,15 +133,15 @@ async function generalKnowledgeReply(env, store, text){
 function makeStore(env, req){
   if(env.SUPABASE_URL || env.SUPABASE_PUBLISHABLE_KEY){
     if(!env.SUPABASE_URL || !env.SUPABASE_PUBLISHABLE_KEY)
-      throw new HttpError(503,"Supabase aguardando configuração da chave publicável no Worker.",{setup:"Configure SUPABASE_URL e SUPABASE_PUBLISHABLE_KEY (chave publicável, não secret) nas variáveis do Worker allank e faça redeploy."});
-    const auth=req.headers.get("authorization")||""; const token=/^Bearer\s+(.+)$/i.test(auth)?auth.replace(/^Bearer\s+/i,"").trim():"";
-    return new SupabaseStore(env,token);
+      throw new HttpError(503,"Supabase aguardando configuração no Worker.",{setup:"Configure SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY (chave publicável) e o secret binding ALLAN_APP_SECRET no Worker allank e faça redeploy."});
+    const operator=req.headers.get("x-allan-operator")||new URL(req.url).searchParams.get("operator")||"Cadinho";
+    return new SupabaseStore(env,operator);
   }
   return new D1Store(env);
 }
 async function requireStore(env,req){
   const store=makeStore(env,req);
-  if(store.mode==="supabase") await store.authenticate();
+  if(store.mode==="supabase") await store.initialize();
   else await ensureSchema(env);
   return store;
 }
@@ -152,9 +152,9 @@ export default {
       if(url.pathname==="/" ) return new Response(HTML,{headers:{"content-type":"text/html; charset=utf-8"}});
       if(url.pathname==="/api/config"&&req.method==="GET"){
         return json({mode:env.SUPABASE_URL?"supabase":"d1-legacy",
-          supabaseUrl:env.SUPABASE_URL||null,
-          supabasePublishableKey:env.SUPABASE_PUBLISHABLE_KEY||null,
-          configured:!!(env.SUPABASE_URL&&env.SUPABASE_PUBLISHABLE_KEY)});
+          auth:"none-test", testMode:true,
+          operators:["Cadinho","Allan"],
+          configured:!!(env.SUPABASE_URL&&env.SUPABASE_PUBLISHABLE_KEY&&env.ALLAN_APP_SECRET)});
       }
       if(url.pathname==="/api/health"&&req.method==="GET"){
         const store=makeStore(env,req);
@@ -165,11 +165,7 @@ export default {
       const store=await requireStore(env,req);
       const operatorName=store.operator?(store.operator.name||store.operator.email):null;
       if(url.pathname==="/api/me"&&req.method==="GET"){
-        return json({mode:store.mode,operator:store.operator});
-      }
-      if(url.pathname==="/api/me/claim-admin"&&req.method==="POST"){
-        if(store.mode!=="supabase") return json({error:"login Supabase não configurado"},400);
-        return json({operator:await store.claimFirstAdmin()});
+        return json({mode:store.mode,auth:"none-test",testMode:true,operator:store.operator});
       }
       if(url.pathname==="/api/operators"&&req.method==="GET") return json({operators:await store.operators()});
       let m=url.pathname.match(/^\/api\/operators\/([^/]+)$/);

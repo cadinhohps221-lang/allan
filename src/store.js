@@ -64,11 +64,15 @@ export class HttpError extends Error {
 }
 
 export class SupabaseStore {
-  constructor(env, accessToken) {
+  constructor(env, operatorName = "Cadinho") {
     this.mode = "supabase";
     this.base = String(env.SUPABASE_URL || "").replace(/\/$/, "");
     this.key = env.SUPABASE_PUBLISHABLE_KEY || "";
-    this.token = accessToken || "";
+    // Test mode has no user login. This application secret exists only as a
+    // Worker secret binding and is sent server-to-server to Supabase; RLS
+    // checks its hash, so the publishable key alone cannot read the data.
+    this.appSecret = env.ALLAN_APP_SECRET || "";
+    this.requestedOperator = String(operatorName || "Cadinho").slice(0, 80);
     // Workers' native fetch throws "Illegal invocation" when detached from
     // globalThis and later called as this.fetch(...). Bind explicitly.
     this.fetch = (env.SUPABASE_FETCH || fetch).bind(globalThis);
@@ -78,7 +82,8 @@ export class SupabaseStore {
   async request(path, { method = "GET", body, headers = {}, raw = false } = {}) {
     const r = await this.fetch(this.base + path, {
       method,
-      headers: { apikey: this.key, Authorization: `Bearer ${this.token}`,
+      headers: { apikey: this.key, Authorization: `Bearer ${this.key}`,
+        "x-allan-app-secret": this.appSecret,
         ...(body !== undefined && !(body instanceof Uint8Array) ? { "content-type": "application/json" } : {}),
         ...headers },
       body: body === undefined ? undefined : body instanceof Uint8Array ? body : JSON.stringify(body),
@@ -97,31 +102,34 @@ export class SupabaseStore {
     return data;
   }
   rest(table, query = "") { return `/rest/v1/${table}${query ? "?" + query : ""}`; }
-  async authenticate() {
-    if (!this.token) throw new HttpError(401, "Faça login para continuar.");
-    this.user = await this.request("/auth/v1/user");
+  async initialize() {
+    if (!this.appSecret) throw new HttpError(503,
+      "Modo teste aguardando o segredo de aplicação do Worker.",
+      { setup: "Configure o secret binding ALLAN_APP_SECRET no Worker allank e faça redeploy. Não coloque esse valor no navegador nem no repositório." });
     const rows = await this.request(this.rest("operators",
-      `id=eq.${encodeURIComponent(this.user.id)}&select=*`));
-    this.operator = rows?.[0] || null;
-    if (!this.operator) throw new HttpError(403, "Operador ainda não cadastrado. Peça ativação ao administrador.");
+      "active=eq.true&select=*&order=created_at.asc"));
+    const wanted = this.requestedOperator.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+    const aliases = wanted.includes("allan") ? ["allan"] :
+      wanted.includes("cadinho") || wanted.includes("ricardo") ? ["cadinho", "ricardo"] : [wanted];
+    const found = (rows || []).find(o => {
+      const hay = `${o.name || ""} ${o.email || ""}`.normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "").toLowerCase();
+      return aliases.some(a => a && hay.includes(a));
+    }) || (rows || []).find(o => o.role === "admin") || rows?.[0];
+    if (!found) throw new HttpError(503, "Nenhum operador ativo encontrado para o modo teste.");
+    // Cadinho explicitly chose an open test: the selected operator is shown
+    // and audited as administrator with every function available. This is not
+    // authentication and must not be treated as secure permission control.
+    this.operator = { ...found, role: "admin", active: true,
+      permissions: [...ALL_PERMISSIONS], testMode: true, authenticated: false };
+    this.user = null;
     return this.operator;
   }
-  can(permission) {
-    return !!this.operator?.active &&
-      (this.operator.role === "admin" || (this.operator.permissions || []).includes(permission));
-  }
-  require(permission) {
-    if (!this.operator?.active) throw new HttpError(403, "Operador inativo. Peça ativação ao administrador.");
-    if (!this.can(permission)) throw new HttpError(403, `Sem permissão: ${permission}.`);
-  }
-  async claimFirstAdmin() {
-    const result = await this.request("/rest/v1/rpc/claim_first_admin", { method: "POST", body: {} });
-    this.operator = Array.isArray(result) ? result[0] : result;
-    return this.operator;
-  }
+  can() { return true; }
+  require() {}
   async health() {
     // Public health never exposes client data; configuration presence only.
-    return { ok: true, db: true, mode: this.mode, supabase: true };
+    return { ok: true, db: true, mode: this.mode, supabase: true, auth: "none-test", configured: !!this.appSecret };
   }
   async allClients() {
     this.require("clients.view");

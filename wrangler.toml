@@ -17,9 +17,11 @@ migrations_dir = "migrations"
 [ai]
 binding = "AI"
 
-# Supabase (projeto allan). A chave abaixo é publishable (pública, protegida
-# por RLS/Auth), não é secret. Nunca use secret/service_role no navegador,
-# no código ou neste repositório.
+# Supabase (projeto allan), modo teste sem login. A chave abaixo é publishable;
+# sozinha ela não abre os dados: o RLS exige o header server-side do Worker.
+# ALLAN_APP_SECRET deve existir como secret binding do Worker (valor fora do
+# repositório; no Supabase fica só o hash). Nunca use secret/service_role no
+# navegador, no código ou neste repositório.
 [vars]
 SUPABASE_URL = "https://mlanwjlplzxzcjhowstu.supabase.co"
 SUPABASE_PUBLISHABLE_KEY = "sb_publishable_BD04mhRhmt_DdBhVwKisiQ_d1goGM2b"

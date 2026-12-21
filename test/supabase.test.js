@@ -4,7 +4,8 @@ import worker from "../src/index.js";
 import { emptyClient } from "../src/logic.js";
 import { SupabaseStore } from "../src/store.js";
 
-const operator = { id: "op-1", name: "Admin Teste", email: "admin@exemplo.com", role: "admin", active: true, permissions: [] };
+const operator = { id: "op-1", name: "Cadinho", email: "cadinho@exemplo.com", role: "admin", active: true, permissions: [] };
+const operatorAllan = { id: "op-2", name: "Allan", email: "allan@exemplo.com", role: "consulta", active: true, permissions: [] };
 function fakeSupabase() {
   const calls = [];
   const client = { id: "client-1", legacy_id: 2, name: "Juliana Teste Pereira",
@@ -13,8 +14,7 @@ function fakeSupabase() {
     calls.push({ url, opts });
     const json = (body, status = 200) => new Response(JSON.stringify(body),
       { status, headers: { "content-type": "application/json" } });
-    if (url.endsWith("/auth/v1/user")) return json({ id: "op-1", email: operator.email });
-    if (url.includes("/rest/v1/operators?")) return json([operator]);
+    if (url.includes("/rest/v1/operators?")) return json([operator, operatorAllan]);
     if (url.includes("/rest/v1/clients?") && (!opts.method || opts.method === "GET")) return json([client]);
     if (url.includes("/rest/v1/clients?") && opts.method === "PATCH") {
       const body = JSON.parse(opts.body);
@@ -57,11 +57,12 @@ function fakeSupabase() {
     return json({ message: "rota fake não simulada: " + url }, 500);
   };
   return { calls, env: { SUPABASE_URL: "https://example.supabase.co",
-    SUPABASE_PUBLISHABLE_KEY: "sb_publishable_teste", SUPABASE_FETCH: fetch } };
+    SUPABASE_PUBLISHABLE_KEY: "sb_publishable_teste",
+    ALLAN_APP_SECRET: "segredo-de-aplicacao-teste", SUPABASE_FETCH: fetch } };
 }
-const req = (path, body, token = "jwt-teste") => new Request("https://allank.example" + path, {
+const req = (path, body, operatorChoice = "Cadinho") => new Request("https://allank.example" + path, {
   method: body ? "POST" : "GET",
-  headers: { authorization: "Bearer " + token, ...(body ? { "content-type": "application/json" } : {}) },
+  headers: { "x-allan-operator": operatorChoice, ...(body ? { "content-type": "application/json" } : {}) },
   body: body ? JSON.stringify(body) : undefined,
 });
 
@@ -70,27 +71,54 @@ test("Supabase: fetch nativo não perde o this no Workers (regressão Illegal in
     if (this !== globalThis) {
       throw new TypeError("Illegal invocation: function called with incorrect `this` reference.");
     }
-    assert.match(url, /\/auth\/v1\/user$/);
+    assert.match(url, /\/rest\/v1\/operators/);
     return Promise.resolve(new Response(JSON.stringify({ id: "op-1" }),
       { headers: { "content-type": "application/json" } }));
   }
   const store = new SupabaseStore({
     SUPABASE_URL: "https://example.supabase.co",
     SUPABASE_PUBLISHABLE_KEY: "sb_publishable_teste",
+    ALLAN_APP_SECRET: "segredo-de-aplicacao-teste",
     SUPABASE_FETCH: thisSensitiveFetch,
-  }, "jwt-teste");
-  assert.deepEqual(await store.request("/auth/v1/user"), { id: "op-1" });
+  }, "Cadinho");
+  assert.deepEqual(await store.request("/rest/v1/operators?select=*"), { id: "op-1" });
 });
 
-test("Supabase: exige login e usa JWT do operador com chave publicável", async () => {
+test("modo teste: abre sem login, operador administrador e segredo só server-side", async () => {
   const { env, calls } = fakeSupabase();
-  let r = await worker.fetch(req("/api/clients", null, ""), env);
-  assert.equal(r.status, 401);
-  r = await worker.fetch(req("/api/clients"), env);
+  let r = await worker.fetch(new Request("https://allank.example/"), env);
+  assert.equal(r.status, 200);
+  const page = await r.text();
+  assert.doesNotMatch(page, /loginOverlay|loginPassword|Criar meu login|Sou o primeiro administrador|auth\/v1/);
+  assert.match(page, /administrador · teste sem login/);
+  assert.match(page, /operatorSelect/);
+  assert.match(page, /triHero/);
+  assert.match(page, /Dados do cliente/);
+  assert.match(page, /Processo e imóvel/);
+  assert.match(page, /Copiar ficha CRM CB/);
+  assert.match(page, /nextStep/);
+
+  r = await worker.fetch(req("/api/config"), env);
+  const config = await r.json();
+  assert.equal(config.auth, "none-test");
+  assert.equal(config.configured, true);
+  assert.ok(!("supabasePublishableKey" in config));
+  assert.ok(!JSON.stringify(config).includes("segredo-de-aplicacao-teste"));
+
+  r = await worker.fetch(req("/api/me", null, "Allan"), env);
+  const me = await r.json();
+  assert.equal(me.operator.name, "Allan");
+  assert.equal(me.operator.role, "admin");
+  assert.equal(me.operator.active, true);
+  assert.ok(me.operator.permissions.includes("operators.manage"));
+  assert.ok(me.operator.permissions.includes("documents.download"));
+
+  r = await worker.fetch(new Request("https://allank.example/api/clients"), env);
   assert.equal(r.status, 200);
   assert.equal((await r.json()).clients[0].id, "client-1");
   assert.ok(calls.every(c => c.opts.headers.apikey === "sb_publishable_teste"));
-  assert.ok(calls.some(c => c.opts.headers.Authorization === "Bearer jwt-teste"));
+  assert.ok(calls.every(c => c.opts.headers["x-allan-app-secret"] === "segredo-de-aplicacao-teste"));
+  assert.ok(!calls.some(c => c.url.includes("/auth/v1/")));
 });
 
 test("Supabase: upload original fica vinculado ao cliente e download é do mesmo cliente", async () => {
