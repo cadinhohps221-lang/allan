@@ -12,7 +12,9 @@ mais os documentos de trabalho da Agilizar Processos Imobiliários em `agilizar/
 - Correlação sem duplicar: texto/documento de cliente existente atualiza na conversa dele; em dúvida, pede
   confirmação; sem correspondência, cria cliente novo.
 - Extração determinística em pt-BR, inclusive ditado por extenso (números, e-mail com “ponto/arroba”, datas).
-- Triagem editável com pendências, progresso, copiar **ficha CRM CB** e **mensagem de WhatsApp**.
+- Triagem editável com **salvamento automático** ao digitar/sair do campo (feedback salvando/salvo/erro),
+  pendências e percentual recalculando na hora, **verde com ✓ nos 100%** (lista, percentual e Triagem),
+  prévia legível em lista numerada da **ficha CRM CB** e da **mensagem de WhatsApp** com botão copiar (feedback “Copiado” e fallback manual).
 - IA via binding **Workers AI** (opcional) com fallback determinístico. Não inventa dado nem regra de
   banco/FGTS/MCMV: sem fonte atual, responde “a confirmar/não localizado”.
 - Banco **D1** (`DB`) para clientes, mensagens e metadados/texto extraído dos anexos.

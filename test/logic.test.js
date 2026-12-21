@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { extract, classifyDoc, correlate, emptyClient, pendencias } from "../src/logic.js";
+import { extract, classifyDoc, correlate, emptyClient, pendencias, normalizeClientData, progress, ficha, whatsappMsg } from "../src/logic.js";
 
 test("extrai texto escrito da Juliana fictícia",()=>{
   const f=extract("Cliente Juliana Teste Pereira, CPF 11111111111, nascimento 15/03/1992, telefone (81) 91111-1111, e-mail juliana.teste@exemplo.com. Casada, só ela compõe renda, renda CLT de R$ 12000. Quer imóvel em Paulista/PE de R$ 450000, entrada de R$ 110000, saldo de FGTS R$ 60000, prazo pretendido de 420 meses. Indicação de corretor, não é Quinto Andar. Banco pretendido: Itaú.");
@@ -20,4 +20,31 @@ test("classifica documentos e correlaciona sem duplicar",()=>{
   assert.equal(correlate([c],{nome:"Juliana Pereira"},"").status,"linked");
   assert.equal(correlate([c],{nome:"Outra Pessoa"},"").status,"new");
   assert.ok(pendencias(emptyClient()).length>10);
+});
+
+test("normaliza edição manual formatada e recalcula pendências",()=>{
+  const d=normalizeClientData({...emptyClient(),nome:"Juliana Teste Pereira",cpf:"111.111.111-11",
+    nascimento:"15/03/1992",telefone:"(81) 91111-1111",renda:"R$ 12.000",prazo:"420 meses"});
+  assert.equal(d.cpf,"11111111111"); assert.equal(d.nascimento,"1992-03-15");
+  assert.equal(d.renda,"12000"); assert.equal(d.prazo,"420");
+  assert.ok(!pendencias(d).some(p=>/CPF confirmado|Renda relatada|Prazo pretendido/.test(p)));
+  assert.ok(progress(d)>0);
+});
+
+test("ficha CRM CB e mensagem WhatsApp em lista numerada, sem inventar",()=>{
+  const d=normalizeClientData({...emptyClient(),nome:"Juliana Teste Pereira",cpf:"11111111111",
+    telefone:"81911111111",email:"juliana.teste@exemplo.com",renda:"12000",tipoRenda:"CLT",
+    cidade:"Paulista/PE",valorImovel:"450000",entrada:"110000",fgts:"60000",prazo:"420",banco:"Itaú"});
+  const f=ficha(d);
+  assert.match(f,/^FICHA CRM CB/m); assert.match(f,/1\. Cliente: Juliana Teste Pereira/);
+  assert.match(f,/9\. Renda relatada: R\$\s12\.000 \(CLT\)/);
+  assert.match(f,/10\. Imóvel: Paulista\/PE — R\$\s450\.000/);
+  assert.match(f,/Pendências \(\d+\):\n1\. /);
+  const w=whatsappMsg(d);
+  assert.match(w,/^Olá, Juliana!/); assert.match(w,/\n1\. /); assert.match(w,/Pode me enviar por aqui/);
+  const full={...d,origem:"WhatsApp",quintoAndar:"Não",estadoCivil:"Casado(a)",
+    composicaoRenda:"Só o 1º proponente",nascimento:"1992-03-15",
+    docs:d.docs.map(x=>({...x,done:true}))};
+  assert.match(ficha(full),/Pendências: nenhuma ✓/);
+  assert.match(whatsappMsg(full),/Recebi tudo o que faltava/);
 });

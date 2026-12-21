@@ -37,6 +37,10 @@ test("script da tela compila (regressão: regex de PDF quebrava todos os botões
   const script=HTML.match(/<script>([\s\S]*)<\/script>/)[1];
   assert.doesNotThrow(()=>new Function(script));
   assert.match(script,/Enter/); assert.match(script,/stagedFiles/);
+  // Edição manual da Triagem: autosave ao digitar/sair do campo + verde nos 100%
+  assert.match(script,/oninput='fieldEdit\(this\)'/); assert.match(script,/onblur='fieldBlur\(\)'/);
+  assert.match(script,/Salvo automaticamente/); assert.match(script,/badge ok/);
+  assert.match(script,/doneBanner/); assert.match(script,/fichaPreview/); assert.match(script,/whatsPreview/); assert.match(script,/execCommand/); assert.match(HTML,/\.badge\.ok\{background:#2e7d32\}/);
 });
 
 test("sem binding DB: erro claro com instruções, sem fingir que salvou",async()=>{
@@ -72,4 +76,58 @@ test("D1 sem tabelas: cria schema, aceita texto e 7 PDFs, persiste e correlacion
 
   r=await worker.fetch(req("/api/clients/"+created.clientId+"/messages"),env);
   const {messages}=await r.json(); assert.ok(messages.length>=4);
+});
+
+test("edição manual na Triagem salva, baixa pendências, persiste e fica 100%",async()=>{
+  const env={DB:fakeDB()};
+  // Cliente fictício incompleto (só nome), como a Juliana de exemplo na tela.
+  let r=await worker.fetch(req("/api/message",{operator:"Operador 1",files:[],
+    text:"Cliente Juliana Teste Pereira chegou pelo WhatsApp."}),env);
+  const {clientId}=await r.json(); assert.ok(clientId);
+  r=await worker.fetch(req("/api/clients"),env);
+  let juliana=(await r.json()).clients.find(c=>c.id===clientId);
+  const antes=juliana.pendencias; assert.ok(antes>9);
+  for(const label of ["Telefone/WhatsApp do cliente","E-mail do cliente","Composição de renda","Renda relatada",
+    "Cidade e valor do imóvel","Entrada informada","Saldo de FGTS que pretende usar","Prazo pretendido","Banco/produto a definir"])
+    assert.ok(juliana.pendenciasList.includes(label),label);
+
+  // Edição manual dos campos, com formatos como a pessoa digita na tela.
+  const data={...juliana.data,cpf:"111.111.111-11",nascimento:"15/03/1992",
+    telefone:"(81) 91111-1111",email:"Juliana.Teste@Exemplo.com",origem:"WhatsApp",
+    quintoAndar:"Não",estadoCivil:"Casado(a)",composicaoRenda:"Só o 1º proponente",
+    renda:"R$ 12.000",tipoRenda:"CLT",cidade:"Paulista/PE",valorImovel:"450.000",
+    entrada:"110000",fgts:"60000",prazo:"420 meses",banco:"Itaú"};
+  r=await worker.fetch(req("/api/clients/"+clientId+"/save",{data}),env);
+  assert.equal(r.status,200);
+  const saved=await r.json();
+  assert.equal(saved.client.data.cpf,"11111111111");
+  assert.equal(saved.client.data.renda,"12000");
+  assert.equal(saved.client.data.nascimento,"1992-03-15");
+  assert.equal(saved.client.pendencias,7); // só os 7 documentos
+  for(const label of ["Telefone/WhatsApp do cliente","Renda relatada","Banco/produto a definir"])
+    assert.ok(!saved.client.pendenciasList.includes(label),label);
+
+  // Marca documentos na triagem -> 100%, zero pendências (estado verde na tela).
+  data.docs=data.docs.map(d=>({...d,done:true}));
+  r=await worker.fetch(req("/api/clients/"+clientId+"/save",{data}),env);
+  const full=await r.json();
+  assert.equal(full.client.progress,100); assert.equal(full.client.pendencias,0);
+  assert.deepEqual(full.client.pendenciasList,[]);
+
+  // Persistência após "reload": reler clientes do D1 simulado.
+  r=await worker.fetch(req("/api/clients"),env);
+  juliana=(await r.json()).clients.find(c=>c.id===clientId);
+  assert.equal(juliana.progress,100); assert.equal(juliana.pendencias,0);
+  assert.equal(juliana.data.telefone,"81911111111");
+  assert.equal(juliana.data.cidade,"Paulista/PE");
+
+  // Prévia/cópia: ficha e WhatsApp numeradas a partir do cliente salvo.
+  r=await worker.fetch(req("/api/clients/"+clientId+"/copy?kind=ficha"),env);
+  assert.match((await r.json()).text,/1\. Cliente: Juliana Teste Pereira/);
+  r=await worker.fetch(req("/api/clients/"+clientId+"/copy?kind=whatsapp"),env);
+  assert.match((await r.json()).text,/Recebi tudo o que faltava/);
+
+  // Cliente inexistente não finge salvar.
+  r=await worker.fetch(req("/api/clients/999/save",{data}),env);
+  assert.equal(r.status,404);
 });

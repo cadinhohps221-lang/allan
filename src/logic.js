@@ -137,6 +137,24 @@ export function pendencias(d){
   return p;
 }
 export function progress(d){ const total=15+(d.docs?.length||7); return Math.round((total-pendencias(d).length)/total*100); }
+// Normaliza dados editados manualmente na Triagem (ou vindos da tela) para o
+// mesmo formato da extração: CPF/telefone só dígitos, valores só dígitos,
+// nascimento dd/mm/aaaa -> aaaa-mm-dd. Sem isso, CPF formatado
+// (111.111.111-11) nunca baixava a pendência e "R$ 12.000" virava 12.
+export function normalizeClientData(input){
+  const d={...emptyClient(),...(input&&typeof input==="object"?input:{})};
+  for(const k of Object.keys(emptyClient())) if(k!=="docs"&&k!=="isExample") d[k]=String(d[k]??"").trim();
+  d.cpf=digits(d.cpf); d.telefone=digits(d.telefone);
+  for(const k of ["renda","valorImovel","entrada","fgts","prazo"]) d[k]=digits(String(d[k]).split(",")[0]);
+  const m=d.nascimento.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+  if(m) d.nascimento=`${m[3]}-${m[2]}-${m[1]}`;
+  d.email=d.email.toLowerCase();
+  const base=emptyClient().docs;
+  d.docs=base.map(b=>{const found=(Array.isArray(input?.docs)?input.docs:[]).find(x=>x&&x.id===b.id);
+    return {id:b.id,title:b.title,done:!!found?.done};});
+  d.isExample=!!input?.isExample;
+  return d;
+}
 export function correlate(clients, fields, text){
   const scored=clients.map(c=>{
     const d=c.data; let score=0; const why=[];
@@ -160,20 +178,34 @@ export function correlate(clients, fields, text){
 }
 export const money=v=>v?Number(v).toLocaleString("pt-BR",{style:"currency",currency:"BRL",maximumFractionDigits:0}):"não localizado";
 export function ficha(d){
-  return ["FICHA CRM CB — conferir antes de lançar",
-   `Cliente: ${d.nome||"não localizado"}`,`CPF: ${d.cpf||"não localizado"}`,
-   `Nascimento: ${d.nascimento||"não localizado"}`,`Telefone: ${d.telefone||"não localizado"}`,
-   `E-mail: ${d.email||"não localizado"}`,`Origem: ${d.origem||"não localizado"} | Quinto Andar: ${d.quintoAndar||"a confirmar"}`,
-   `Corretor: ${d.corretor||"não localizado"}`,`Estado civil: ${d.estadoCivil||"não localizado"}`,
-   `Renda: ${money(d.renda)} (${d.tipoRenda||"tipo a confirmar"}) | Composição: ${d.composicaoRenda||"a confirmar"}`,
-   `Imóvel: ${d.cidade||"cidade não localizada"} — ${money(d.valorImovel)}`,
-   `Entrada: ${money(d.entrada)} | FGTS: ${money(d.fgts)} | Prazo: ${d.prazo?d.prazo+" meses":"a confirmar"}`,
-   `Banco pretendido: ${d.banco||"a definir"}`,"Pendências:",...pendencias(d).map(p=>"- "+p)].join("\n");
+  const p=pendencias(d);
+  const lines=["FICHA CRM CB — conferir antes de lançar",
+   `1. Cliente: ${d.nome||"não localizado"}`,
+   `2. CPF: ${d.cpf||"não localizado"}`,
+   `3. Nascimento: ${d.nascimento||"não localizado"}`,
+   `4. Telefone/WhatsApp: ${d.telefone||"não localizado"}`,
+   `5. E-mail: ${d.email||"não localizado"}`,
+   `6. Origem: ${d.origem||"não localizado"} | Quinto Andar: ${d.quintoAndar||"a confirmar"} | Corretor: ${d.corretor||"não localizado"}`,
+   `7. Estado civil: ${d.estadoCivil||"não localizado"}`,
+   `8. Composição de renda: ${d.composicaoRenda||"a confirmar"}`,
+   `9. Renda relatada: ${money(d.renda)} (${d.tipoRenda||"tipo a confirmar"})`,
+   `10. Imóvel: ${d.cidade||"cidade não localizada"} — ${money(d.valorImovel)}`,
+   `11. Entrada: ${money(d.entrada)}`,
+   `12. FGTS: ${money(d.fgts)}`,
+   `13. Prazo pretendido: ${d.prazo?d.prazo+" meses":"a confirmar"}`,
+   `14. Banco pretendido: ${d.banco||"a definir"}`,
+   "",
+   p.length?`Pendências (${p.length}):`:"Pendências: nenhuma ✓"];
+  p.forEach((x,i)=>lines.push(`${i+1}. ${x}`));
+  return lines.join("\n");
 }
 export function whatsappMsg(d){
-  const p=pendencias(d);
-  return p.length?`Olá${d.nome?", "+d.nome.split(" ")[0]:""}! Para avançarmos com seu processo, ainda preciso de:\n`+p.map(x=>"• "+x).join("\n")+"\nPode me enviar por aqui, por favor?"
-    :`Olá${d.nome?", "+d.nome.split(" ")[0]:""}! Recebi tudo o que faltava. Vou conferir e te retorno com o próximo passo.`;
+  const p=pendencias(d); const first=d.nome?", "+d.nome.split(" ")[0]:"";
+  if(!p.length)
+    return `Olá${first}! Recebi tudo o que faltava. ✅\nVou conferir e te retorno com o próximo passo.`;
+  return [`Olá${first}! Para avançarmos com seu processo, ainda preciso de:`,"",
+    ...p.map((x,i)=>`${i+1}. ${x}`),"",
+    "Pode me enviar por aqui, por favor?"].join("\n");
 }
 export function summary(d, action){
   const p=pendencias(d);
@@ -181,7 +213,7 @@ export function summary(d, action){
    "","O que já está ok:",
    ...[d.nome&&"Cliente: "+d.nome,d.origem&&"Origem: "+d.origem,d.valorImovel&&"Imóvel: "+money(d.valorImovel)+(d.cidade?" em "+d.cidade:""),
        d.renda&&"Renda relatada: "+money(d.renda),d.banco&&"Banco pretendido: "+d.banco].filter(Boolean).map(x=>"• "+x),
-   "",`Pendências (${p.length}):`,...(p.length?p.map(x=>"• "+x):["• Nenhuma. Triagem completa para conferência."]),
+   "",`Pendências (${p.length}):`,...(p.length?p.map((x,i)=>(i+1)+". "+x):["Nenhuma ✓. Triagem completa para conferência."]),
    "","Próximo passo: "+(p.length?"cobrar/receber o que falta e conferir os documentos.":"conferir tudo, organizar PDF/pasta e preparar a parte do CB."),
    "","Ação executada: "+action].join("\n");
 }

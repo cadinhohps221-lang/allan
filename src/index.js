@@ -1,5 +1,5 @@
 import { HTML } from "./ui.js";
-import { emptyClient, extract, classifyDoc, pendencias, progress, correlate, ficha, whatsappMsg, summary, norm } from "./logic.js";
+import { emptyClient, extract, classifyDoc, pendencias, progress, correlate, ficha, whatsappMsg, summary, norm, normalizeClientData } from "./logic.js";
 
 const json = (o, status=200) => new Response(JSON.stringify(o), {status, headers:{"content-type":"application/json; charset=utf-8"}});
 export const SETUP = "Configuração do Cloudflare: no Worker allank, em Settings > Bindings, adicione um banco D1 com o nome DB (crie o banco se ainda não existir) e faça redeploy. As tabelas são criadas automaticamente no primeiro acesso; não precisa rodar migration manualmente. Workers AI com nome AI é opcional.";
@@ -10,14 +10,14 @@ const SCHEMA = [
   "CREATE INDEX IF NOT EXISTS idx_messages_client ON messages(client_id,id)",
   "CREATE INDEX IF NOT EXISTS idx_attachments_client ON attachments(client_id,id)",
 ];
-let schemaReady = false;
+const schemaReadyFor = new WeakSet();
 export async function ensureSchema(env){
-  if(schemaReady) return;
+  if(schemaReadyFor.has(env.DB)) return;
   // Cria as tabelas se a migration D1 ainda não foi aplicada (causa do erro
   // "no such table: clients" no primeiro deploy). Idempotente.
   if(typeof env.DB.batch === "function") await env.DB.batch(SCHEMA.map(sql=>env.DB.prepare(sql)));
   else for(const sql of SCHEMA) await env.DB.prepare(sql).run();
-  schemaReady = true;
+  schemaReadyFor.add(env.DB);
 }
 async function allClients(env){
   let {results} = await env.DB.prepare("SELECT id,data FROM clients ORDER BY updated_at DESC,id DESC").all();
@@ -29,8 +29,7 @@ async function allClients(env){
     await env.DB.prepare("INSERT INTO clients(data) VALUES(?)").bind(JSON.stringify(marina)).run();
     ({results} = await env.DB.prepare("SELECT id,data FROM clients ORDER BY id DESC").all());
   }
-  return results.map(r=>{const data={...emptyClient(),...JSON.parse(r.data)};
-    if(!data.docs?.length) data.docs=emptyClient().docs;
+  return results.map(r=>{const data=normalizeClientData(JSON.parse(r.data));
     return {id:r.id,data,progress:progress(data),pendencias:pendencias(data).length,pendenciasList:pendencias(data)};});
 }
 async function saveClient(env,id,data){
@@ -67,7 +66,16 @@ export default {
         return json({messages:results});
       }
       m=url.pathname.match(/^\/api\/clients\/(\d+)\/save$/);
-      if(m&&req.method==="POST"){ const {data}=await req.json(); await saveClient(env,+m[1],data); return json({ok:true}); }
+      if(m&&req.method==="POST"){
+        const body=await req.json().catch(()=>null);
+        if(!body||typeof body.data!=="object"||!body.data) return json({error:"dados da triagem ausentes"},400);
+        const existing=(await allClients(env)).find(x=>x.id===+m[1]);
+        if(!existing) return json({error:"cliente não encontrado"},404);
+        const data=normalizeClientData({...existing.data,...body.data});
+        await saveClient(env,+m[1],data);
+        const pend=pendencias(data);
+        return json({ok:true,client:{id:+m[1],data,progress:progress(data),pendencias:pend.length,pendenciasList:pend}});
+      }
       m=url.pathname.match(/^\/api\/clients\/(\d+)\/copy$/);
       if(m&&req.method==="GET"){
         const c=(await allClients(env)).find(x=>x.id===+m[1]); if(!c) return json({error:"cliente não encontrado"},404);
