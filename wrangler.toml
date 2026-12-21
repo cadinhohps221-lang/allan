@@ -1,0 +1,17 @@
+name = "allan"
+main = "src/index.js"
+compatibility_date = "2025-01-01"
+workers_dev = true
+
+# D1: crie o banco e substitua database_id pelo id retornado.
+#   npx wrangler d1 create allan
+#   npx wrangler d1 migrations apply allan --remote
+[[d1_databases]]
+binding = "DB"
+database_name = "allan"
+database_id = "REPLACE_WITH_D1_DATABASE_ID"
+migrations_dir = "migrations"
+
+# Workers AI (opcional): sem este binding a aplicação usa o fallback determinístico.
+[ai]
+binding = "AI"

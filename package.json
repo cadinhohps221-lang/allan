@@ -1,0 +1,14 @@
+{
+  "name": "allan",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "db:create": "wrangler d1 create allan",
+    "db:migrate:remote": "wrangler d1 migrations apply allan --remote",
+    "db:migrate:local": "wrangler d1 migrations apply allan --local",
+    "test": "node --test"
+  },
+  "devDependencies": { "wrangler": "^4.0.0" }
+}
