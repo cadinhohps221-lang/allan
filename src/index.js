@@ -123,7 +123,7 @@ async function aiReply(env, {question, deterministic, data, history=[], clients=
 }
 
 async function generalKnowledgeReply(env, store, text){
-  const operatorName=store.operator?.name||"";
+  const operatorName=store.requestedOperator||store.operator?.name||"";
   const dynamic=isDynamicQuestion(text);
   const conversational=isConversationalGeneral(text);
   // Nome/personalidade/memória/saudação/papo: conversa, sem buscar nem citar
@@ -175,7 +175,7 @@ async function generalKnowledgeReply(env, store, text){
     reply="Pelo que está na base:\n"+usableEntries.slice(0,3).map((e,i)=>
       `${i+1}. ${cleanExcerpt(e)}`).join("\n")+"\n\nFontes da base:\n"+usableEntries.slice(0,3).map((e,i)=>`${i+1}. ${sourceLine(e)}`).join("\n");
     const result=await runAi(env,{important:true,maxTokens:650,temperature:0.1,messages:[
-      {role:"system",content:PERSONALITY+memoryBlock+" Você é o Analista de Processos em chat geral, sem nenhum dado de cliente. Responda em pt-BR, em linguagem clara e direta, no máximo 8 linhas, sem copiar trechos crus da base e sem despejar texto irrelevante. Use o histórico para manter o contexto. Responda somente JSON válido {\"resposta\":\"...\",\"fontes\":[\"id\"]}. Para regra dinâmica/factual de banco, taxa, parcela, CET, FGTS, MCMV, prazo, elegibilidade, aprovação ou peculiaridade bancária, use só os trechos fornecidos e cite no campo fontes os IDs exatos fornecidos (copie o id inteiro); se não estiver no trecho, diga: não localizado nas fontes atuais; a confirmar. Para saudação, organização do trabalho, uso da ferramenta ou ajuda genérica, converse normalmente e não force a base. Não invente dado nem regra. Liste em números quando listar."},
+      {role:"system",content:PERSONALITY+memoryBlock+" Você é o Analista de Processos em chat geral, sem nenhum dado de cliente. Responda em pt-BR, em linguagem clara e direta, no máximo 8 linhas, sem copiar trechos crus da base e sem despejar texto irrelevante. Use o histórico só para manter o contexto da conversa; nunca cite nome/dado de cliente que apareça no histórico numa pergunta geral/procedimento. Responda somente JSON válido {\"resposta\":\"...\",\"fontes\":[\"id\"]}. Para regra dinâmica/factual de banco, taxa, parcela, CET, FGTS, MCMV, prazo, elegibilidade, aprovação ou peculiaridade bancária, use só os trechos fornecidos e cite no campo fontes os IDs exatos fornecidos (copie o id inteiro); se não estiver no trecho, diga: não localizado nas fontes atuais; a confirmar. Para saudação, organização do trabalho, uso da ferramenta ou ajuda genérica, converse normalmente e não force a base. Não invente dado nem regra. Liste em números quando listar."},
       ...historyMessages,
       {role:"user",content:`${operatorName?`Operador: ${operatorName}\n`:""}Mensagem: ${text}\n\nTrechos aprovados da base:\n${usableEntries.map(e=>`[id=${e.id}; banco=${e.bank||"geral"}; produto=${e.product||"geral"}; assunto=${e.subject||e.topic}] ${e.title}: ${e.content}`).join("\n\n")}`} ]});
     if(result){
@@ -184,13 +184,13 @@ async function generalKnowledgeReply(env, store, text){
       let cited=Array.isArray(parsed?.fontes)?parsed.fontes.map(String).filter(id=>allowed.has(id)):[];
       if(!cited.length) cited=[...allowed].filter(id=>result.text.includes(id));
       const candidate=(aiTextValue(parsed?.resposta)||result.text).replace(/\[object Object\]/g,"").trim();
-      const txt=validateGeneralAiText(candidate,text);
+      const txt=validateGeneralAiText(candidate.replace(/\n+Fontes da base:[\s\S]*$/,""),text);
       // Regra dinâmica só sai da IA com fonte citada; conversa geral pode
       // responder sem citar, e fonte citada é anexada para conferência.
       if(txt&&(cited.length||!dynamic)){
         usage=result.usage;
         const citedEntries=usableEntries.filter(e=>cited.includes(String(e.id)));
-        const shown=citedEntries.length?citedEntries:usableEntries.slice(0,2);
+        const shown=(citedEntries.length?citedEntries:usableEntries.slice(0,2)).slice(0,3);
         reply=txt+"\n\nFontes da base:\n"+shown.map((e,i)=>`${i+1}. ${sourceLine(e)}`).join("\n");
       }
     }
