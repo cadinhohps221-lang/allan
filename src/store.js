@@ -354,8 +354,13 @@ export class SupabaseStore {
     const normalize = value => String(value || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
     const stem = term => term.replace(/(oes|aes)$/,"ao").replace(/s$/,"");
     const stop = new Set(["qual","quais","como","quando","onde","quem","quanto","para","pelo","pela","sobre","entre","deve","devem","fazer","esta","esse","essa","isso","uma","uns","umas","das","dos","que","com","sem","por","ser","sao"]);
-    const terms = [...new Set(normalize(query).split(/[^a-z0-9]+/)
-      .filter(t => t.length > 2 && !stop.has(t)).map(stem))].slice(0, 10);
+    const baseTerms = [...new Set(normalize(query).split(/[^a-z0-9]+/)
+      .filter(t => t.length > 2 && !stop.has(t)).map(stem))];
+    const synonyms = { falta:["pendencia","incompleto","faltando"], faltando:["pendencia","incompleto"],
+      precedencia:["hierarquia","ordem"], fonte:["precedencia"], pasta:["estrutura","organizacao"],
+      organizar:["estrutura","pasta"], documento:["pendencia"] };
+    const terms = [...new Set([...baseTerms,
+      ...baseTerms.flatMap(t => synonyms[t] || [])])].slice(0, 12);
     const rows = await this.request(this.rest("knowledge_entries",
       "status=eq.active&approved_at=not.is.null&select=id,bank,product,topic,subject,title,question,content,valid_from,valid_until,source_id,source_name,source_type,source_url,source_precedence,approved_by,approved_at,status&order=source_precedence.asc.nullslast,updated_at.desc&limit=200"));
     const scored = rows.filter(current).map(r => {
@@ -368,22 +373,28 @@ export class SupabaseStore {
       for (const term of terms) {
         for (const [hay, weight] of fields) {
           const hits = hay.split(term).length - 1;
-          if (hits) score += weight * Math.min(hits, weight === 1 ? 4 : 2);
+          if (hits) score += weight * Math.min(hits, weight === 1 ? 2 : 2);
         }
       }
       const title = normalize(r.title);
-      if (terms.length > 1 && terms.every(t => title.includes(t))) score += 18;
-      if (terms.length > 1 && terms.every(t => normalize(r.content).includes(t))) score += 4;
+      const titleHits = baseTerms.filter(t => title.includes(t)).length;
+      score += titleHits * 14;
+      if (baseTerms.length > 1 && titleHits === baseTerms.length) score += 18;
+      if (baseTerms.length > 1 && baseTerms.every(t => normalize(r.content).includes(t))) score += 4;
       return { ...r, score };
     }).filter(r => r.score > 0).sort((a, b) => b.score - a.score ||
       (a.source_precedence ?? 99) - (b.source_precedence ?? 99));
+    const byId = new Map(rows.map(r => [r.id, r]));
     const merged = new Map();
     for (const r of semantic.filter(current)) {
-      if ((r.similarity ?? 0) >= 0.35) merged.set(r.id, { ...r, score: Math.max(0, ((r.similarity || 0) - 0.35) * 24) });
+      if ((r.similarity ?? 0) >= 0.35)
+        merged.set(r.id, { ...(byId.get(r.id) || {}), ...r,
+          source_name: r.source_name || byId.get(r.id)?.source_name,
+          score: Math.max(0, ((r.similarity || 0) - 0.35) * 14) });
     }
     for (const r of scored) {
       const old = merged.get(r.id);
-      merged.set(r.id, old ? { ...old, score: old.score + r.score } : r);
+      merged.set(r.id, old ? { ...old, ...r, score: old.score + r.score } : r);
     }
     return [...merged.values()].sort((a, b) => b.score - a.score ||
       (a.source_precedence ?? 99) - (b.source_precedence ?? 99)).slice(0, 8);

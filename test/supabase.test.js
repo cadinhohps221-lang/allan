@@ -265,4 +265,6 @@ test("base operacional não libera regra dinâmica e resposta objeto não vira [
   assert.match(j.reply, /Help Card atual/);
   assert.match(j.reply, /Índice Mestre/);
   assert.doesNotMatch(j.reply, /\[object Object\]/);
+  assert.equal(j.knowledge[0].source, "Índice Mestre");
+  assert.doesNotMatch(j.reply, /Segundo a base de conhecimento:/);
 });

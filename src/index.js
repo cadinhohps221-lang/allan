@@ -132,7 +132,10 @@ async function generalKnowledgeReply(env, store, text){
     try{ history=(await store.generalMessages()).slice(-8); }catch{ history=[]; }
     await store.addGeneralMessage("user",text,[],{embedding_model:embedding?AI_MODELS.embedding:null});
   }
-  const historyMessages=history.map(m=>({role:m.role==="user"?"user":"assistant",
+  const historyMessages=history
+    .filter(m=>!String(m.text||"").includes("[object Object]") &&
+      !String(m.text||"").startsWith("Segundo a base de conhecimento:"))
+    .map(m=>({role:m.role==="user"?"user":"assistant",
     content:String(m.text||"").slice(0,900)})).filter(m=>m.content);
   let reply, usage=null, mode="conversation";
   const dynamicEntries=dynamic?entries.filter(isAuthoritativeDynamicEntry):entries;
@@ -143,24 +146,30 @@ async function generalKnowledgeReply(env, store, text){
     const usableEntries=dynamic?dynamicEntries:entries.slice(0,5);
     mode="knowledge";
     const sourceLine=e=>`${e.bank?e.bank+" — ":""}${e.title} — Fonte: ${e.source_name||e.source_type||"base cadastrada"}${e.valid_until?" (válida até "+e.valid_until+")":""}`;
-    reply="Segundo a base de conhecimento:\n"+usableEntries.slice(0,3).map((e,i)=>
-      `${i+1}. ${e.title}: ${String(e.content).replace(/\s+/g," ").slice(0,520)}`).join("\n")+"\n\nFontes da base:\n"+usableEntries.slice(0,3).map((e,i)=>`${i+1}. ${sourceLine(e)}`).join("\n");
+    const cleanExcerpt=e=>String(e.content||"")
+      .split("\n").map(x=>x.replace(/^[-#*>\s]+/,"").trim())
+      .filter(x=>x&&!/^(nota|fonte|versão|atualizado)/i.test(x))
+      .slice(0,3).join(" ").replace(/\s+/g," ").slice(0,300);
+    reply="Pelo que está na base:\n"+usableEntries.slice(0,3).map((e,i)=>
+      `${i+1}. ${cleanExcerpt(e)}`).join("\n")+"\n\nFontes da base:\n"+usableEntries.slice(0,3).map((e,i)=>`${i+1}. ${sourceLine(e)}`).join("\n");
     const result=await runAi(env,{important:true,maxTokens:650,temperature:0.1,messages:[
-      {role:"system",content:"Você é o Analista de Processos em chat geral, sem nenhum dado de cliente. Responda em pt-BR, conversando normalmente. Responda somente JSON válido {\"resposta\":\"...\",\"fontes\":[\"id\"]}. Para regra dinâmica/factual de banco, taxa, parcela, CET, FGTS, MCMV, prazo, elegibilidade, aprovação ou peculiaridade bancária, use só os trechos fornecidos e cite apenas IDs fornecidos; se não estiver no trecho, diga: não localizado nas fontes atuais; a confirmar. Para saudação, organização do trabalho, uso da ferramenta ou ajuda genérica, converse normalmente e não force a base. Não invente dado nem regra. Liste em números quando listar."},
+      {role:"system",content:"Você é o Analista de Processos em chat geral, sem nenhum dado de cliente. Responda em pt-BR, em linguagem clara e direta, no máximo 8 linhas, sem copiar trechos crus da base e sem despejar texto irrelevante. Use o histórico para manter o contexto. Responda somente JSON válido {\"resposta\":\"...\",\"fontes\":[\"id\"]}. Para regra dinâmica/factual de banco, taxa, parcela, CET, FGTS, MCMV, prazo, elegibilidade, aprovação ou peculiaridade bancária, use só os trechos fornecidos e cite no campo fontes os IDs exatos fornecidos (copie o id inteiro); se não estiver no trecho, diga: não localizado nas fontes atuais; a confirmar. Para saudação, organização do trabalho, uso da ferramenta ou ajuda genérica, converse normalmente e não force a base. Não invente dado nem regra. Liste em números quando listar."},
       ...historyMessages,
       {role:"user",content:`Mensagem: ${text}\n\nTrechos aprovados da base:\n${usableEntries.map(e=>`[id=${e.id}; banco=${e.bank||"geral"}; produto=${e.product||"geral"}; assunto=${e.subject||e.topic}] ${e.title}: ${e.content}`).join("\n\n")}`} ]});
     if(result){
       const parsed=parseJsonObject(result.text);
       const allowed=new Set(usableEntries.map(e=>String(e.id)));
-      const cited=Array.isArray(parsed?.fontes)?parsed.fontes.map(String).filter(id=>allowed.has(id)):[];
+      let cited=Array.isArray(parsed?.fontes)?parsed.fontes.map(String).filter(id=>allowed.has(id)):[];
+      if(!cited.length) cited=[...allowed].filter(id=>result.text.includes(id));
       const candidate=aiTextValue(parsed?.resposta)||result.text;
       const txt=validateGeneralAiText(candidate,text);
       // Regra dinâmica só sai da IA com fonte citada; conversa geral pode
       // responder sem citar, e fonte citada é anexada para conferência.
-      if(txt&&cited.length){
+      if(txt&&(cited.length||!dynamic)){
         usage=result.usage;
         const citedEntries=usableEntries.filter(e=>cited.includes(String(e.id)));
-        reply=txt+"\n\nFontes da base:\n"+(citedEntries.length?citedEntries:usableEntries.slice(0,3)).map((e,i)=>`${i+1}. ${sourceLine(e)}`).join("\n");
+        const shown=citedEntries.length?citedEntries:usableEntries.slice(0,2);
+        reply=txt+"\n\nFontes da base:\n"+shown.map((e,i)=>`${i+1}. ${sourceLine(e)}`).join("\n");
       }
     }
   }else if(dynamic){
@@ -178,7 +187,7 @@ async function generalKnowledgeReply(env, store, text){
   }
   if(store.mode==="supabase")
     await store.addGeneralMessage("assistant",reply,entries.map(e=>e.id),{ai_usage:usage,mode});
-  return {reply,entries:mode==="dynamic-guard"?[]:entries,usage,mode};
+  return {reply,entries:mode==="dynamic-guard"?[]:entries.slice(0,5),usage,mode};
 }
 function makeStore(env, req){
   if(env.SUPABASE_URL || env.SUPABASE_PUBLISHABLE_KEY){
