@@ -373,7 +373,10 @@ const worker = {
           const lastAssistant=[...hist].reverse().find(m=>m.role==="assistant");
           const askingBirth=/data de nascimento\?|mês e ano do nascimento|dia do nascimento|ano do nascimento/i.test(lastAssistant?.text||"");
           if(askingBirth){
-            const firstQ=hist.findIndex(m=>m.role==="assistant"&&/data de nascimento\?/i.test(m.text||""));
+            let firstQ=-1;
+            hist.forEach((m,i)=>{if(m.role==="assistant"&&/atualizei data de nascimento/i.test(m.text||""))firstQ=-2;
+              else if(m.role==="assistant"&&/data de nascimento\?/i.test(m.text||"")&&firstQ===-1)firstQ=i;});
+            if(firstQ<0)firstQ=hist.length-1;
             const pieces=hist.slice(firstQ+1).filter(m=>m.role==="user").map(m=>m.text)
               .filter(t=>!/atualiza|atualizar|corrige|bota|coloca/i.test(t));
             const joined=[...pieces,text].join(" ");
@@ -427,6 +430,12 @@ const worker = {
             return json({clientId:null,context:"general",contextLabel:"Assistente geral",reply,spokenReply:reply});
           }
           const quem=store.requestedOperator||body.operator||operatorName||"Cadinho";
+          if(updateCmd?.missingValue&&updateCmd.field==="nascimento"){
+            const hist=await store.recentHistory(target.id).catch(()=>[]);
+            const informed=[...hist].reverse().filter(m=>m.role==="user")
+              .map(m=>parseBirthDate(m.text)).find(Boolean);
+            if(informed){updateCmd={...updateCmd,value:informed,missingValue:false,reused:true};}
+          }
           let reply;
           if(updateCmd?.missingField){
             reply=`Entrei na conversa de ${target.data.nome}. Qual campo você quer atualizar?`;
@@ -436,8 +445,11 @@ const worker = {
             const beforePend=pendencias(target.data);
             const beforeValue=target.data[updateCmd.field]||"";
             target.data=normalizeClientData({...target.data,[updateCmd.field]:updateCmd.value});
-            await store.saveClient(target.id,target.data);
+            const saved=await store.saveClient(target.id,target.data);
+            if(saved?.data)target.data=normalizeClientData(saved.data);
             const afterPend=pendencias(target.data);
+            if(target.data[updateCmd.field]!==updateCmd.value)
+              throw new Error("não consegui confirmar a gravação de "+updateCmd.label+" no banco; não vou dizer que atualizei.");
             const shown=updateCmd.field==="nascimento"
               ?target.data.nascimento.split("-").reverse().join("/")
               :target.data[updateCmd.field];

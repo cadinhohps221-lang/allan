@@ -75,7 +75,7 @@ export function parseBirthDate(textRaw){
   if(m) return valid(m[3],m[2],m[1]);
   m=n.match(/\b(\d{1,2})\s+de\s+(janeiro|fevereiro|marco|abril|maio|junho|julho|agosto|setembro|outubro|novembro|dezembro)\s+de\s+(\d{4}|\d{2})\b/);
   if(m) return valid(m[3],MONTHS[m[2]],m[1]);
-  m=n.match(/\b(\d{1,2})\s+(\d{1,2})\s+(\d{4})\b/);
+  m=n.match(/\b(\d{1,2})\s+(\d{1,2})(?:\s+de)?\s+(\d{4}|\d{2})\b/);
   if(m) return valid(m[3],m[2],m[1]);
   // Por extenso (dia e/ou ano), com mês nomeado.
   m=n.match(/([a-z ]+?)\s+de\s+(janeiro|fevereiro|marco|abril|maio|junho|julho|agosto|setembro|outubro|novembro|dezembro)\s+de\s+([a-z0-9 ]+?)(?:,|\.|$)/);

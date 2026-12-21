@@ -509,9 +509,9 @@ test("regressão: pasta/atualizar campo entra no cliente, confirma curto, sem fo
   assert.equal(juliana.data.nascimento,"1992-03-15");
   assert.ok(!juliana.pendenciasList.includes("Data de nascimento"));
   assert.equal(clients.filter(c=>c.data.nome==="Juliana Teste Pereira").length,1);
-  // Sem a data: pergunta só isso, sem listar pendências.
+  // Sem a data, mas já informada na conversa: reaproveita sem perguntar de novo.
   j=await send({clientId:julianaId,text:"atualiza a data de nascimento"});
-  assert.match(j.reply,/Qual é a data de nascimento\?/);
+  assert.match(j.reply,/data de nascimento já estava 15\/03\/1992/);
   assert.doesNotMatch(j.reply,/Pendências \(/);
   // Nome distorcido: confirma com candidato, não cria nem abre no chute.
   j=await send({general:true,text:"abre a pasta da Juliana Testi Pereira"});
