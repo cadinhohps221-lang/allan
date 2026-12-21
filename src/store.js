@@ -404,6 +404,19 @@ export class SupabaseStore {
     }
     return rows.length;
   }
+  // Base com centenas de entradas: pagina até o fim (200/página), sem
+  // truncar entradas gerais de precedência menor. Ordem estável com id.
+  async knowledgePages(baseQuery) {
+    const pageSize = 200, all = [];
+    for (let offset = 0; offset < pageSize * 25; offset += pageSize) {
+      const rows = await this.request(this.rest("knowledge_entries",
+        `${baseQuery}&limit=${pageSize}&offset=${offset}`));
+      if (!Array.isArray(rows) || !rows.length) break;
+      all.push(...rows);
+      if (rows.length < pageSize) break;
+    }
+    return all;
+  }
   async searchKnowledge(query, embedding = null) {
     this.require("knowledge.view");
     const today = new Date().toISOString().slice(0, 10);
@@ -414,7 +427,7 @@ export class SupabaseStore {
       try {
         semantic = await this.request("/rest/v1/rpc/match_knowledge", {
           method: "POST",
-          body: { query_embedding: `[${embedding.join(",")}]`, match_count: 8 },
+          body: { query_embedding: `[${embedding.join(",")}]`, match_count: 20 },
         });
       } catch { semantic = []; }
     }
@@ -428,9 +441,19 @@ export class SupabaseStore {
       organizar:["estrutura","pasta"], documento:["pendencia"] };
     const terms = [...new Set([...baseTerms,
       ...baseTerms.flatMap(t => synonyms[t] || [])])].slice(0, 12);
-    const rows = await this.request(this.rest("knowledge_entries",
-      "status=eq.active&approved_at=not.is.null&select=id,bank,product,topic,subject,title,question,content,valid_from,valid_until,source_id,source_name,source_type,source_url,source_precedence,approved_by,approved_at,status&order=source_precedence.asc.nullslast,updated_at.desc&limit=200"));
-    const scored = rows.filter(current).map(r => {
+    const rows = await this.knowledgePages(
+      "status=eq.active&approved_at=not.is.null&select=id,bank,product,topic,subject,title,question,content,valid_from,valid_until,source_id,source_name,source_type,source_url,source_precedence,approved_by,approved_at,status&order=source_precedence.asc.nullslast,updated_at.desc,id.asc");
+    // Banco citado na pergunta: trecho de outro banco não entra; entrada
+    // geral (sem banco) continua valendo e a do banco certo ganha peso.
+    const BANK_PATTERNS = [
+      ["caixa", /\bcaixa\b/], ["itau", /\bitau\b/], ["inter", /\binter\b/],
+      ["bradesco", /\bbradesco\b/], ["santander", /\bsantander\b/],
+      ["brb", /\bbrb\b/], ["banco do brasil", /\b(banco do brasil|b\. ?brasil|bb)\b/],
+    ];
+    const askedBank = (BANK_PATTERNS.find(([, re]) => re.test(normalize(query))) || [])[0] || null;
+    const entryBank = r => normalize(r.bank || "").replace(/^b\. ?brasil$/, "banco do brasil");
+    const bankOk = r => !askedBank || !entryBank(r) || entryBank(r) === askedBank;
+    const scored = rows.filter(current).filter(bankOk).map(r => {
       const fields = [
         [normalize(r.title), 10], [normalize(r.subject || r.topic), 8],
         [normalize(r.question), 6], [normalize(`${r.bank || ""} ${r.product || ""}`), 5],
@@ -448,16 +471,24 @@ export class SupabaseStore {
       score += titleHits * 14;
       if (baseTerms.length > 1 && titleHits === baseTerms.length) score += 18;
       if (baseTerms.length > 1 && baseTerms.every(t => normalize(r.content).includes(t))) score += 4;
+      if (askedBank && entryBank(r) === askedBank) score += 25;
+      // Tema/assunto batendo com a pergunta pesa mais que trecho solto.
+      const topicText = normalize(`${r.topic || ""} ${r.subject || ""}`);
+      score += baseTerms.filter(t => topicText.includes(t)).length * 6;
+      // Precedência de fonte desempata: Help Card (1) antes de geral (6),
+      // sem atropelar relevância de tema/banco.
+      score += Math.max(0, 7 - (r.source_precedence ?? 6)) * 1.5;
       return { ...r, score };
     }).filter(r => r.score > 0).sort((a, b) => b.score - a.score ||
       (a.source_precedence ?? 99) - (b.source_precedence ?? 99));
     const byId = new Map(rows.map(r => [r.id, r]));
     const merged = new Map();
-    for (const r of semantic.filter(current)) {
+    for (const r of semantic.filter(current).filter(bankOk)) {
       if ((r.similarity ?? 0) >= 0.35)
         merged.set(r.id, { ...(byId.get(r.id) || {}), ...r,
           source_name: r.source_name || byId.get(r.id)?.source_name,
-          score: Math.max(0, ((r.similarity || 0) - 0.35) * 14) });
+          score: Math.max(0, ((r.similarity || 0) - 0.35) * 40) +
+            (askedBank && entryBank(r) === askedBank ? 25 : 0) });
     }
     for (const r of scored) {
       const old = merged.get(r.id);
@@ -468,7 +499,7 @@ export class SupabaseStore {
   }
   async knowledge() {
     this.require("knowledge.view");
-    return this.request(this.rest("knowledge_entries", "select=*&order=bank.asc,topic.asc,updated_at.desc&limit=200"));
+    return this.knowledgePages("select=*&order=bank.asc.nullslast,topic.asc,updated_at.desc,id.asc");
   }
   async saveKnowledge(entry, embedding = null) {
     this.require("knowledge.edit");

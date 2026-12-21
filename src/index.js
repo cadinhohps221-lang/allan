@@ -141,7 +141,8 @@ async function generalKnowledgeReply(env, store, text){
   const embedding=shouldSearch&&store.mode==="supabase"?await embedText(env,text):null;
   let entries=shouldSearch?await store.searchKnowledge(text,embedding):[];
   // Limiar de relevância: não anexar fonte só porque a busca retornou algo.
-  entries=entries.filter(e=>(e.score??99)>=10||isAuthoritativeDynamicEntry(e));
+  entries=entries.filter(e=>(e.score??99)>=10||
+    (isAuthoritativeDynamicEntry(e)&&(e.score??0)>=6));
   let history=[];
   if(store.mode==="supabase"){
     try{ history=(await store.generalMessages()).slice(-8); }catch{ history=[]; }
@@ -179,7 +180,12 @@ async function generalKnowledgeReply(env, store, text){
     mode="dynamic-guard";
     reply=dynamicGuardReply();
   }else if(entries.length){
-    const usableEntries=dynamic?dynamicEntries:entries.slice(0,3);
+    // Dinâmica: só trechos fortes perto do topo (sem trecho fraco de outro
+    // tema/banco); a busca já exclui outro banco quando um banco é citado.
+    const topScore=dynamicEntries[0]?.score??0;
+    const usableEntries=dynamic
+      ?dynamicEntries.filter(e=>(e.score??0)>=Math.max(10,topScore*0.45)).slice(0,3)
+      :entries.slice(0,3);
     mode="knowledge";
     const sourceLine=e=>`${e.bank?e.bank+" — ":""}${e.title} — Fonte: ${e.source_name||e.source_type||"base cadastrada"}${e.valid_until?" (válida até "+e.valid_until+")":""}`;
     const cleanExcerpt=e=>String(e.content||"")
@@ -206,6 +212,10 @@ async function generalKnowledgeReply(env, store, text){
         const citedEntries=usableEntries.filter(e=>cited.includes(String(e.id)));
         let shown=citedEntries.slice(0,2);
         if(shown.length===2&&(shown[1].score??99)<(shown[0].score??99)*0.6) shown=shown.slice(0,1);
+        // Regra/procedimento sempre mostra a fonte, mesmo se a IA não
+        // citou o id: vale a entrada mais relevante usada na resposta.
+        if(!shown.length&&usableEntries.length&&(usableEntries[0].score??0)>=10)
+          shown=usableEntries.slice(0,1);
         entries=shown;
         reply=shown.length?txt+"\n\nFontes da base:\n"+shown.map((e,i)=>`${i+1}. ${sourceLine(e)}`).join("\n"):txt;
       }

@@ -50,9 +50,15 @@ function fakeSupabase({knowledgeRows=null}={}) {
     if (url.includes("/rest/v1/rpc/match_knowledge")) return json([]);
     if (url.endsWith("/rest/v1/knowledge_entries") && opts.method === "POST")
       return json([{ id: "kb-new", ...JSON.parse(opts.body) }]);
-    if (url.includes("/rest/v1/knowledge_entries?")) return json(knowledgeRows ?? [{
+    if (url.includes("/rest/v1/knowledge_entries?")) {
+      const all = knowledgeRows ?? [{
       id: "kb-1", bank: "Caixa", topic: "FGTS", title: "Quesito teste",
-      question: "Pode usar FGTS?", content: "Conteúdo de teste da base.", status: "active", approved_at: "2026-12-21T00:00:00Z", source_name: "Fonte teste" }]);
+      question: "Pode usar FGTS?", content: "Conteúdo de teste da base.", status: "active", approved_at: "2026-12-21T00:00:00Z", source_name: "Fonte teste" }];
+      const u = new URL(url);
+      const limit = Number(u.searchParams.get("limit") || all.length);
+      const offset = Number(u.searchParams.get("offset") || 0);
+      return json(all.slice(offset, offset + limit));
+    }
     if (url.includes("/rest/v1/general_messages?")) return json([]);
     if (url.endsWith("/rest/v1/general_messages") && opts.method === "POST") {
       return json([{ id: "g-" + calls.length, ...JSON.parse(opts.body) }]);
@@ -371,4 +377,55 @@ test("histórico longo de processo colado no Assistente geral vira cliente, sem 
   assert.doesNotMatch(j.reply, /Fontes da base|\[id=/);
   assert.ok(calls.some(c => c.url.endsWith("/rest/v1/clients") && c.opts.method === "POST"));
   assert.ok(!calls.some(c => c.url.includes("/rest/v1/knowledge_entries?")));
+});
+
+test("base com 341 entradas: pagina sem truncar geral e filtra outro banco", async () => {
+  const filler = Array.from({length: 338}, (_, i) => ({
+    id: "kb-fill-" + i, bank: "Caixa", topic: "Help Card — aba Caixa",
+    subject: "Taxa", title: "Help Card Caixa — taxa " + i, question: "",
+    content: "Taxa de financiamento Caixa no Help Card, item " + i + ".",
+    status: "active", approved_at: "2026-12-21T00:00:00Z",
+    source_name: "Help Card da Julisa", source_type: "help_card", source_precedence: 1 }));
+  const rows = [...filler,
+    { id:"kb-geral-pasta", bank:null, topic:"pasta do cliente", subject:"estrutura",
+      title:"Estrutura da pasta do cliente", question:"Como organizar a pasta do cliente?",
+      content:"Pasta no nome do primeiro proponente: 01 COMPRADOR, 02 VENDEDOR, 03 IMOVEL.",
+      status:"active", approved_at:"2026-12-21T00:00:00Z",
+      source_name:"Instrução Mestre", source_type:"instrucao_mestre", source_precedence:6 },
+    { id:"kb-itau-taxa", bank:"Itaú", topic:"Help Card — aba Itaú", subject:"Taxa",
+      title:"Help Card Itaú — taxa de financiamento", question:"",
+      content:"Taxa de financiamento Itaú no Help Card.",
+      status:"active", approved_at:"2026-12-21T00:00:00Z",
+      source_name:"Help Card da Julisa", source_type:"help_card", source_precedence:1 },
+    { id:"kb-inter-taxa", bank:"Inter", topic:"Help Card — aba Inter", subject:"Taxa",
+      title:"Help Card Inter — taxa de financiamento", question:"",
+      content:"Taxa de financiamento Inter no Help Card.",
+      status:"active", approved_at:"2026-12-21T00:00:00Z",
+      source_name:"Help Card da Julisa", source_type:"help_card", source_precedence:1 }];
+  assert.equal(rows.length, 341);
+  const { env, calls } = fakeSupabase({ knowledgeRows: rows });
+  env.AI = { run: async (model, opts) => {
+    if (model === "@cf/baai/bge-m3") return { data:[Array(1024).fill(0.01)] };
+    const prompt = opts.messages.at(-1).content;
+    // A IA só pode receber trecho do banco perguntado (ou geral).
+    assert.doesNotMatch(prompt, /Help Card Itaú|Help Card Inter/);
+    const id = (prompt.match(/\[id=([^;]+);/) || [])[1];
+    return { response: JSON.stringify({ resposta:"Pela fonte da base, é isso.", fontes:[id] }) };
+  }};
+  // Entrada geral depois da posição 200 precisa ser encontrada (paginação).
+  let r = await worker.fetch(req("/api/general-message",
+    { text:"Como organizar a pasta do cliente?" }), env);
+  let j = await r.json();
+  assert.equal(j.knowledge[0]?.source, "Instrução Mestre", JSON.stringify(j));
+  assert.match(j.reply, /Fontes da base/);
+  const pages = calls.filter(c => c.url.includes("/rest/v1/knowledge_entries?"));
+  assert.ok(pages.some(c => c.url.includes("offset=200")), "busca paginou além de 200");
+  // Dinâmica Caixa cita Help Card Caixa, sem trecho Itaú/Inter.
+  r = await worker.fetch(req("/api/general-message",
+    { text:"Qual a taxa de financiamento na Caixa pelo Help Card?" }), env);
+  j = await r.json();
+  assert.equal(j.mode, "knowledge", JSON.stringify(j));
+  assert.equal(j.knowledge[0]?.bank, "Caixa");
+  assert.match(j.reply, /Help Card da Julisa/);
+  assert.doesNotMatch(j.reply, /Itaú|Inter/);
 });
