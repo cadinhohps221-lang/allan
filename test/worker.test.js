@@ -56,7 +56,7 @@ test("script da tela compila (regressão: regex de PDF quebrava todos os botões
   assert.doesNotMatch(HTML,/Chat geral — sem cliente/);
   assert.match(script,/generalMode=true/);
   assert.match(script,/await loadClients\(\);\s*await openGeneral\(\);/);
-  assert.match(script,/async function openGeneral\(\)\{\s*generalMode=true;current=null;setGeneralHeader\(\);/);
+  assert.match(script,/async function openGeneral\(\)\{\s*closeTriage\(\);generalMode=true;current=null;setGeneralHeader\(\);/);
   assert.match(script,/function setGeneralHeader\(\)\{\$\("title"\)\.textContent="Assistente geral";\$\("contextSeal"\)\.textContent="";\$\("contextSeal"\)\.style\.display="none"/);
   assert.match(script,/showContextSeal\("Cliente: "\+\(c\.data\.nome/);
   for(const marker of ["Ligar para o Michelangelo","voiceCall","SpeechRecognition","speechSynthesis","Ouvindo","Microfone negado","Mensagem para Michelangelo","triagePanel","emptyChat","suggestions","fileChip","SpeechRecognition","copyMessage","revealReply","Base de conhecimento","CLIENTES RECENTES","needsContextConfirmation","confirmContext","É pergunta geral","É de um cliente","contextSeal"]) assert.match(HTML,new RegExp(marker));
@@ -99,6 +99,11 @@ test("script da tela compila (regressão: regex de PDF quebrava todos os botões
   assert.match(script,/AbortError[\s\S]*?timeout/);
   assert.doesNotMatch(script,/await openClient\(current\);return;\}/);
   assert.match(script,/j\.openTriage[\s\S]*?triagePanel.*classList\.add\("open"\)/);
+  // Regressão visual: sair do cliente fecha Triagem (Assistente geral/Novo
+  // chat) para o painel não cobrir o composer/botão Enviar.
+  assert.match(script,/function closeTriage\(\)\{\$\("triagePanel"\)\.classList\.remove\("open"\);\$\("triageToggle"\)\.classList\.remove\("active"\);\}/);
+  assert.match(script,/\$\("new"\)\.onclick=\(\)=>\{closeTriage\(\);generalMode=false;current=null;/);
+  assert.match(script,/\$\("general"\)\.onclick=openGeneral;/);
   assert.match(script,/voiceTurn[\s\S]*?Processando\.\.\. pode digitar[\s\S]*?clearProcessing\(\);scrollChatToBottom\(\);[\s\S]*?voiceSpeak/);
 });
 
@@ -247,7 +252,8 @@ test("inteligência: pergunta livre, status, dinâmico sem fonte, ficha/WhatsApp
   assert.equal(j.clientId,julianaId); assert.equal(j.navigation,true);
   assert.equal(j.openTriage,true); assert.equal(j.alreadyThere,false);
   assert.match(j.reply,/Entrei na conversa de Juliana Teste Pereira/);
-  assert.doesNotMatch(j.reply,/Marina|Situação atual dos clientes/);
+  assert.match(j.reply,/triagem de Juliana Teste Pereira/);
+  assert.doesNotMatch(j.reply,/triagem dele|dele\(a\)|Marina|Situação atual dos clientes/);
   j=await send({clientId:julianaId,text:"abre a conversa da Juliana"});
   assert.equal(j.clientId,julianaId); assert.equal(j.alreadyThere,true);
   assert.match(j.reply,/Já estamos na conversa de Juliana Teste Pereira/);
@@ -483,7 +489,8 @@ test("regressão: pasta/atualizar campo entra no cliente, confirma curto, sem fo
   j=await send({general:true,text:"abre a pasta da Juliana Teste Pereira"});
   assert.equal(j.clientId,julianaId); assert.equal(j.navigation,true); assert.equal(j.openTriage,true);
   assert.match(j.reply,/Abri a pasta de Juliana Teste Pereira/);
-  assert.doesNotMatch(j.reply,/Fontes da base|Pendências \(|Marina|vou criar/i);
+  assert.match(j.reply,/conversa e triagem de Juliana Teste Pereira na tela/);
+  assert.doesNotMatch(j.reply,/triagem dele|dele\(a\)|Fontes da base|Pendências \(|Marina|vou criar/i);
   // Abrir + atualizar nascimento: só o campo, pendência relacionada baixa.
   j=await send({general:true,voice:true,
     text:"abre a conversa da Juliana Teste Pereira e atualiza a data de nascimento para 15/03/1992"});

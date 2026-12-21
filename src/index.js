@@ -361,7 +361,7 @@ const worker = {
           currentClientName:currentClient?.data?.nome||"",contextChoice:body.contextChoice||""});
 
         // Comando operacional: abrir/criar pasta ou abrir cliente + atualizar
-        // UM campo. Troca de verdade para a conversa/triagem dele, confirma
+        // UM campo. Troca de verdade para a conversa/triagem do cliente, confirma
         // curto, sem fonte e sem listar todas as pendências.
         const folderCmd=!files.length?parseClientFolderCommand(text):null;
         const updateCmd=!files.length?parseClientFieldUpdate(text):null;
@@ -419,7 +419,7 @@ const worker = {
           }else{
             reply=created
               ?`Pronto, ${quem}. Criei a pasta e entrei na conversa de ${target.data.nome}, com a triagem aberta.`
-              :`Pronto, ${quem}. Abri a pasta de ${target.data.nome}: conversa e triagem dele na tela.`;
+              :`Pronto, ${quem}. Abri a pasta de ${target.data.nome}: conversa e triagem de ${target.data.nome} na tela.`;
           }
           await store.recordExchange(target.id,operatorName||body.operator,text,reply);
           return json({clientId:target.id,context:"client",contextLabel:"Cliente: "+target.data.nome,
@@ -427,7 +427,7 @@ const worker = {
             reply,spokenReply:shortSpokenReply(reply,text)});
         }
         // Navegação explícita: entrar/abrir cliente existente abre conversa
-        // + triagem dele, sem duplicar, sem alterar cadastro e sem listar
+        // + triagem do cliente, sem duplicar, sem alterar cadastro e sem listar
         // pendências de todos. Se já estiver nele, só confirma.
         if(!files.length&&isClientNavigationCommand(text)){
           const n=norm(text);
@@ -456,8 +456,8 @@ const worker = {
           const already=!!currentClient&&String(currentClient.id)===String(target.id);
           const pend=target.pendencias??pendencias(target.data).length;
           const reply=already
-            ?`Já estamos na conversa de ${target.data.nome}, Cadinho. Triagem aberta do lado; ${pend?pend+" pendência(s) só dele(a)":"sem pendências ✓"}.`
-            :`Pronto, Cadinho. Entrei na conversa de ${target.data.nome} e abri a triagem dele(a); ${pend?pend+" pendência(s) só dele(a)":"sem pendências ✓"}.`;
+            ?`Já estamos na conversa de ${target.data.nome}, Cadinho. Triagem aberta do lado; ${pend?pend+" pendência(s) de ${target.data.nome}":"sem pendências ✓"}.`
+            :`Pronto, Cadinho. Entrei na conversa de ${target.data.nome} e abri a triagem de ${target.data.nome}; ${pend?pend+" pendência(s) de ${target.data.nome}":"sem pendências ✓"}.`;
           await store.recordExchange(target.id,operatorName||body.operator,text,reply);
           return json({clientId:target.id,context:"client",contextLabel:"Cliente: "+target.data.nome,navigation:true,openTriage:true,alreadyThere:already,reply,spokenReply:shortSpokenReply(reply,text)});
         }
@@ -492,7 +492,7 @@ const worker = {
         const createNamedClient=async name=>{
           const data={...emptyClient(),nome:name};
           const target=await store.createClient(data);
-          const reply=analystReply({data,action:"cliente novo criado após confirmação; conversa/triagem dele aberta."});
+          const reply=analystReply({data,action:"cliente novo criado após confirmação; conversa e triagem abertas."});
           await store.recordExchange(target.id,operatorName||body.operator,name,reply);
           return json({clientId:target.id,reply});
         };
@@ -501,7 +501,7 @@ const worker = {
           if(String(body.confirmClientId)==="0") return createNamedClient(pendingName);
           const target=clients.find(c=>String(c.id)===String(body.confirmClientId));
           if(target){
-            const reply=analystReply({data:target.data,action:"reconheci o cliente existente confirmado por você e abri a conversa dele, sem duplicar."});
+            const reply=analystReply({data:target.data,action:"reconheci o cliente existente confirmado por você e abri a conversa desse cliente, sem duplicar."});
             await store.recordExchange(target.id,operatorName||body.operator,pendingName,reply);
             return json({clientId:target.id,reply});
           }
@@ -517,7 +517,7 @@ const worker = {
           }
           const corr=correlate(clients,{nome:pendingName},pendingName);
           if(corr.status==="linked"){
-            const reply=analystReply({data:corr.client.data,action:"já existia cliente com esse nome; abri a conversa dele, sem duplicar."});
+            const reply=analystReply({data:corr.client.data,action:"já existia cliente com esse nome; abri a conversa desse cliente, sem duplicar."});
             await store.recordExchange(corr.client.id,operatorName||body.operator,pendingName,reply);
             return json({clientId:corr.client.id,reply});
           }
@@ -532,7 +532,7 @@ const worker = {
         if(onlyName&&body.confirmClientId===undefined){
           const corr=correlate(clients,{nome:onlyName},onlyName);
           if(corr.status==="linked"){
-            const reply=analystReply({data:corr.client.data,action:"reconheci o cliente existente e abri a conversa dele, sem duplicar."});
+            const reply=analystReply({data:corr.client.data,action:"reconheci o cliente existente e abri a conversa desse cliente, sem duplicar."});
             await store.recordExchange(corr.client.id,operatorName||body.operator,text,reply);
             return json({clientId:corr.client.id,reply});
           }
@@ -549,7 +549,7 @@ const worker = {
           if(String(body.confirmClientId)==="0") return createNamedClient(onlyName);
           const target=clients.find(c=>String(c.id)===String(body.confirmClientId));
           if(target){
-            const reply=analystReply({data:target.data,action:"reconheci o cliente existente confirmado por você e abri a conversa dele, sem duplicar."});
+            const reply=analystReply({data:target.data,action:"reconheci o cliente existente confirmado por você e abri a conversa desse cliente, sem duplicar."});
             await store.recordExchange(target.id,operatorName||body.operator,text,reply);
             return json({clientId:target.id,reply});
           }
@@ -584,7 +584,7 @@ const worker = {
           target=clients.find(c=>String(c.id)===String(body.clientId));
           // Mesmo dentro de uma conversa: se identificadores apontam forte para outro cliente, correlaciona lá.
           const corr=correlate(clients,fields,combined);
-          if(corr.status==="linked"&&String(corr.client.id)!==String(body.clientId)){ target=corr.client; action=`informação reconhecida como de ${target.data.nome||"outro cliente"} (${corr.why.join(", ")}), tratada na conversa dele, sem duplicar`; }
+          if(corr.status==="linked"&&String(corr.client.id)!==String(body.clientId)){ target=corr.client; action=`informação reconhecida como de ${target.data.nome||"outro cliente"} (${corr.why.join(", ")}), tratada na conversa de ${target.data.nome||"outro cliente"}, sem duplicar`; }
           else if(corr.status==="doubt"&&corr.candidates.some(c=>String(c.client.id)!==String(body.clientId))){
             return json({needsConfirmation:true,reply:"Encontrei possível correspondência com outro cliente. Confirme para eu não misturar nem duplicar:",
               candidates:corr.candidates.map(c=>({id:c.client.id,nome:c.client.data.nome}))});
