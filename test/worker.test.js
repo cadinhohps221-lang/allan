@@ -54,13 +54,21 @@ test("script da tela compila (regressão: regex de PDF quebrava todos os botões
   assert.match(script,/oninput='fieldEdit\(this\)'/); assert.match(script,/onblur='fieldBlur\(\)'/);
   assert.match(script,/Salvo automaticamente/); assert.match(script,/badge ok/);
   assert.match(script,/doneBanner/); assert.match(script,/fichaPreview/); assert.match(script,/whatsPreview/); assert.match(script,/execCommand/); assert.match(HTML,/\.badge\.ok\{background:#2e7d32\}/);
-  // Abertura/reload sempre no Assistente geral, título único no topo
-  assert.match(HTML,/<span id="contextSeal" style="display:none"><\/span><strong id="title">Assistente geral<\/strong>/);
+  // Abertura/reload sempre no Assistente geral, topo só “Michelangelo”
+  assert.match(HTML,/<span id="contextSeal" style="display:none"><\/span><strong id="title">Michelangelo<\/strong>/);
   assert.doesNotMatch(HTML,/Chat geral — sem cliente/);
+  assert.doesNotMatch(HTML,/>📞 Ligar para o Michelangelo</);
+  // Telefone verde à esquerda do microfone no composer, ícones SVG
+  assert.ok(HTML.indexOf('id="voiceCall"')<HTML.indexOf('id="mic"'));
+  assert.match(HTML,/#voiceCall\{color:#22c55e/);
+  assert.match(HTML,/id="voiceCall" class="iconBtn"[^>]*aria-label="Ligar para o Michelangelo"[^>]*><svg/);
+  assert.match(HTML,/id="mic" class="iconBtn"[^>]*aria-label="Ditar por voz"[^>]*><svg/);
+  assert.match(script,/call-listening/); assert.match(script,/call-thinking/); assert.match(script,/call-speaking/);
+  assert.match(script,/aria-pressed/);
   assert.match(script,/generalMode=true/);
   assert.match(script,/await loadClients\(\);\s*await openGeneral\(\);/);
   assert.match(script,/async function openGeneral\(\)\{\s*closeTriage\(\);generalMode=true;current=null;setGeneralHeader\(\);/);
-  assert.match(script,/function setGeneralHeader\(\)\{\$\("title"\)\.textContent="Assistente geral";\$\("contextSeal"\)\.textContent="";\$\("contextSeal"\)\.style\.display="none"/);
+  assert.match(script,/function setGeneralHeader\(\)\{\$\("title"\)\.textContent="Michelangelo";\$\("contextSeal"\)\.textContent="";\$\("contextSeal"\)\.style\.display="none"/);
   assert.match(script,/showContextSeal\("Cliente: "\+\(c\.data\.nome/);
   for(const marker of ["Ligar para o Michelangelo","voiceCall","SpeechRecognition","speechSynthesis","Ouvindo","Microfone negado","Mensagem para Michelangelo","triagePanel","emptyChat","suggestions","fileChip","SpeechRecognition","copyMessage","revealReply","Base de conhecimento","CLIENTES RECENTES","needsContextConfirmation","confirmContext","É pergunta geral","É de um cliente","contextSeal"]) assert.match(HTML,new RegExp(marker));
   // Regressão: conversa abre no fim (Assistente geral e cliente), sem barra no topo
