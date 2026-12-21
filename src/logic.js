@@ -342,7 +342,7 @@ export function isConversationalGeneral(text){
 export function generalFallbackReply(text){
   const n=norm(text).trim();
   if(/\b(esta|ta) funcionando\b/.test(n)||isGreeting(text)||/^(ola|oi|opa|alo|bom dia|boa tarde|boa noite|e ai)\b/.test(n)){
-    return ["Olá! Estou por aqui e funcionando sim — pode deixar comigo.",
+    return ["Olá! Sou o Michelangelo, seu analista aqui na Agilizar. Estou por aqui e funcionando sim — pode deixar comigo.",
       "Posso ajudar de três jeitos:",
       "1. Conversar e organizar o trabalho com você aqui no Assistente geral.",
       "2. Receber texto ou documento de um cliente no Novo chat, correlacionar sem duplicar e atualizar a triagem.",

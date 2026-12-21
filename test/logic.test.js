@@ -76,7 +76,7 @@ test("intenção: status, ficha, WhatsApp, lista e regra dinâmica",()=>{
   assert.ok(isConversationalGeneral("olá, você está funcionando?"));
   assert.equal(classifyContext({text:"olá, você está funcionando?",fields:extract("olá, você está funcionando?")}).context,"general");
   assert.ok(isConversationalGeneral("me ajuda a organizar minhas tarefas"));
-  assert.match(generalFallbackReply("olá, você está funcionando?"),/Estou por aqui e funcionando sim/);
+  assert.match(generalFallbackReply("olá, você está funcionando?"),/Michelangelo/);
   assert.doesNotMatch(generalFallbackReply("olá, você está funcionando?"),/Não localizado nas fontes atuais/);
   assert.equal(classifyContext({text:"como usar o fgts",fields:extract("como usar o fgts")}).context,"general");
   assert.equal(classifyContext({text:"Cliente Ana Silva Teste, telefone (81) 93333-3333",
