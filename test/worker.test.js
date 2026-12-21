@@ -73,7 +73,11 @@ test("script da tela compila (regressão: regex de PDF quebrava todos os botões
   assert.match(script,/function voiceListen\(\)\{\s*if\(!voiceActive\|\|voiceBusy\|\|voiceRec\)return;/);
   assert.match(script,/if\(handled\|\|gen!==voiceGen\)return;/);
   assert.match(script,/if\(e\.results\[i\]\.isFinal\)/);
-  assert.match(script,/function voiceSpeak\(reply,turnId\)\{[\s\S]*?key===voiceLastSpokenKey[\s\S]*?voiceStopRec\(\);[\s\S]*?speechSynthesis\.cancel\(\);[\s\S]*?let finished=false;/);
+  assert.match(script,/function voiceSpeak\(reply,turnId,requestText,fullReply\)\{[\s\S]*?key===voiceLastSpokenKey[\s\S]*?voiceStopRec\(\);[\s\S]*?speechSynthesis\.cancel\(\);[\s\S]*?let finished=false;/);
+  assert.match(script,/Pendências ficam escritas na tela/);
+  assert.match(script,/voiceSpeak\(j\.spokenReply\|\|j\.reply,turnId,text,j\.reply\)/);
+  assert.match(script,/canUseOrientation/);
+  assert.match(script,/knowledge_entry_ids/);
   assert.match(script,/async function voiceTurn\(text\)\{\s*if\(voiceBusy\)return;voiceBusy=true;/);
   assert.equal((script.match(/speechSynthesis\.speak\(/g)||[]).length,1);
   assert.doesNotMatch(script,/u\.onend=\(\)=>\{if\(voiceActive\)voiceListen\(\);\};/);
@@ -84,8 +88,8 @@ test("script da tela compila (regressão: regex de PDF quebrava todos os botões
   assert.match(script,/function voicePick\(\)/);
   assert.match(script,/getVoices\(\)/);
   assert.match(script,/natural\|neural\|online/);
-  assert.match(script,/u\.rate=0\.98;u\.pitch=0\.95/);
-  assert.match(script,/setTimeout\(speakNext,130\)/);
+  assert.match(script,/u\.rate=1\.10;u\.pitch=1\.0/);
+  assert.match(script,/setTimeout\(speakNext,70\)/);
   assert.match(script,/split\("Fontes da base:"\)/);
   // Regressão Cadinho: "Processando..." não fica preso após resposta/erro/
   // timeout, texto ou voz; abrir cliente não sai antes de limpar o status.
@@ -368,7 +372,8 @@ test("Novo chat: saudação/pergunta geral não cria nem correlaciona cliente em
 
   let j=await send({text:"olá"});
   assert.equal(j.clientId,null); assert.equal(j.general,true);
-  assert.match(j.reply,/Boa\. Sou o Michelangelo/);
+  assert.doesNotMatch(j.reply,/Sou o Michelangelo/);
+  assert.equal(j.canUseAsOrientation,false);
   assert.doesNotMatch(j.reply,/Pendências|Situação atual/);
   assert.equal((await clients()).length,1);
   assert.equal(env.DB._tables.messages.length,0);
@@ -463,4 +468,53 @@ test("dúvida de contexto: pergunta ao operador antes de salvar em cliente",asyn
   assert.match(j.reply,/Qual cliente\?/);
   assert.equal(await count(),1);
   assert.equal(env.DB._tables.messages.length,0);
+});
+
+
+test("regressão: pasta/atualizar campo entra no cliente, confirma curto, sem fonte nem lista",async()=>{
+  const env={DB:fakeDB()};
+  const send=async(body)=>{const r=await worker.fetch(req(body.general?"/api/general-message":"/api/message",
+    {operator:"Cadinho",files:[],...body}),env); assert.equal(r.status,200); return r.json();};
+  let j=await send({text:"Cliente Juliana Teste Pereira, telefone (81) 91111-1111, renda CLT de R$ 12000."});
+  const julianaId=j.clientId; assert.ok(julianaId);
+  j=await send({text:"Cliente Marina Exemplo da Silva, telefone (81) 90000-1111, renda CLT de R$ 11000."});
+  assert.ok(j.clientId);
+  // Pasta pelo Assistente geral: entra de verdade (clientId+triagem), sem fonte.
+  j=await send({general:true,text:"abre a pasta da Juliana Teste Pereira"});
+  assert.equal(j.clientId,julianaId); assert.equal(j.navigation,true); assert.equal(j.openTriage,true);
+  assert.match(j.reply,/Abri a pasta de Juliana Teste Pereira/);
+  assert.doesNotMatch(j.reply,/Fontes da base|Pendências \(|Marina|vou criar/i);
+  // Abrir + atualizar nascimento: só o campo, pendência relacionada baixa.
+  j=await send({general:true,voice:true,
+    text:"abre a conversa da Juliana Teste Pereira e atualiza a data de nascimento para 15/03/1992"});
+  assert.equal(j.clientId,julianaId); assert.equal(j.openTriage,true);
+  assert.match(j.reply,/atualizei data de nascimento para 15\/03\/1992/);
+  assert.match(j.reply,/pendência de data de nascimento baixou/);
+  assert.doesNotMatch(j.reply,/Pendências \(|Fontes da base|Marina/);
+  assert.ok(j.spokenReply.length<=300);
+  let clients=(await (await worker.fetch(req("/api/clients"),env)).json()).clients;
+  let juliana=clients.find(c=>c.id===julianaId);
+  assert.equal(juliana.data.nascimento,"1992-03-15");
+  assert.ok(!juliana.pendenciasList.includes("Data de nascimento"));
+  assert.equal(clients.filter(c=>c.data.nome==="Juliana Teste Pereira").length,1);
+  // Sem a data: pergunta só isso, sem listar pendências.
+  j=await send({clientId:julianaId,text:"atualiza a data de nascimento"});
+  assert.match(j.reply,/Qual é a data de nascimento\?/);
+  assert.doesNotMatch(j.reply,/Pendências \(/);
+  // Nome distorcido: confirma com candidato, não cria nem abre no chute.
+  j=await send({general:true,text:"abre a pasta da Juliana Testi Pereira"});
+  assert.equal(j.needsConfirmation,true);
+  assert.deepEqual(j.candidates.map(c=>c.nome),["Juliana Teste Pereira"]);
+  assert.doesNotMatch(j.reply,/vou criar|Fontes da base/i);
+  // Inexistente: não cria sem confirmação; confirmando, cria com nome inteiro.
+  j=await send({general:true,text:"cria a pasta de Pessoa Nova Teste"});
+  assert.equal(j.needsConfirmation,true); assert.deepEqual(j.candidates,[]);
+  clients=(await (await worker.fetch(req("/api/clients"),env)).json()).clients;
+  assert.equal(clients.some(c=>c.data.nome==="Pessoa Nova Teste"),false);
+  j=await send({general:true,confirmClientId:"0",text:"cria a pasta de Pessoa Nova Teste"});
+  assert.ok(j.clientId); assert.match(j.reply,/Criei a pasta/);
+  // Saudação no meio: sem reapresentação e sem botão de orientação.
+  j=await send({general:true,text:"oi"});
+  assert.doesNotMatch(j.reply,/Sou o Michelangelo|Fontes da base/);
+  assert.equal(j.canUseAsOrientation,false);
 });

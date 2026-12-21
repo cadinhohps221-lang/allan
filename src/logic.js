@@ -75,8 +75,10 @@ export function extract(textRaw){
   // nascimento
   m=text.match(/nascimento[:\s]*(\d{2})\/(\d{2})\/(\d{4})/i);
   if(m) out.nascimento=`${m[3]}-${m[2]}-${m[1]}`;
-  else { m=n.match(/nascimento[:\s]+([a-z ]+?)\s+de\s+(janeiro|fevereiro|marco|abril|maio|junho|julho|agosto|setembro|outubro|novembro|dezembro)\s+de\s+([a-z ]+?)(?:,|$)/);
+  else { m=n.match(/nascimento[:\s]+(?:para\s+|em\s+)?([a-z ]+?)\s+de\s+(janeiro|fevereiro|marco|abril|maio|junho|julho|agosto|setembro|outubro|novembro|dezembro)\s+de\s+([a-z ]+?)(?:,|$)/);
     if(m){ const d=wordsToNumber(m[1]), y=wordsToNumber(m[3]); if(d&&y) out.nascimento=`${y}-${String(MONTHS[m[2]]).padStart(2,"0")}-${String(d).padStart(2,"0")}`; } }
+  if(!out.nascimento){ m=n.match(/nascimento[^0-9]{0,24}(\d{1,2})\s+de\s+(janeiro|fevereiro|marco|abril|maio|junho|julho|agosto|setembro|outubro|novembro|dezembro)\s+de\s+(\d{4})/);
+    if(m) out.nascimento=`${m[3]}-${String(MONTHS[m[2]]).padStart(2,"0")}-${String(m[1]).padStart(2,"0")}`; }
   // nome
   m=text.match(/(?:cliente|complemento do|complemento da|nome|primeiro proponente|proponente|comprador|compradora)[:\s]+([A-ZÁÉÍÓÚÂÊÔÃÕÇ][\wÁÉÍÓÚÂÊÔÃÕÇáéíóúâêôãõç]+(?:\s+(?:de|da|do|das|dos|[A-ZÁÉÍÓÚÂÊÔÃÕÇ][\wÁÉÍÓÚÂÊÔÃÕÇáéíóúâêôãõç]+)){1,5})/i);
   if(m) out.nome=m[1].replace(/\s+(cpf|telefone|nascimento)$/i,"").trim();
@@ -347,6 +349,7 @@ export function isConversationalGeneral(text){
 // Papo, nome, memória, saudação e uso da ferramenta não buscam nem citam.
 export function needsKnowledge(text){
   const n=norm(text).trim();
+  if(parseClientFolderCommand(text)||parseClientFieldUpdate(text)) return false;
   if(isConversationalGeneral(text)) return false;
   if(isDynamicQuestion(text)) return true;
   return /\b(regra|procedimento|fonte|fontes|precedencia|hierarquia|normativo|help card|pasta|documento|documentos|pendencia|pendencias|checklist|triagem|matricula|certidao|ctps|comprovante|formulario|siopi|sicaq|sictd|quinto andar|isolve|cb negocial|crm|cartorio|despachante|contrato|registro|liberacao|assinatura|conformidade|vendedor|comprador|imovel|renda|estado civil|uniao estavel|cnh|irpf|extrato|banco|caixa|itau|bradesco|santander|inter|brb)\b/.test(n);
@@ -370,16 +373,24 @@ export function parseMemoryCommand(text){
   if(/^esquece|^esqueca/.test(n)) return {action:"forget",match:""};
   return null;
 }
-export function generalFallbackReply(text,operatorName=""){
+export function greetingReply(text,operatorName="",historyCount=0){
+  const quem=operatorName?`, ${operatorName}`:"";
   const n=norm(text).trim();
-  if(/^(obrigado|obrigada|valeu|perfeito|entendi|beleza|show)\b/.test(n))
-    return operatorName?`Boa, ${operatorName}. Tamo junto.`:"Boa. Tamo junto.";
-  if(/\b(esta|ta) funcionando\b/.test(n)||isGreeting(text)||/^(ola|oi|opa|alo|bom dia|boa tarde|boa noite|e ai)\b/.test(n)){
-    const quem=operatorName?`, ${operatorName}`:"";
-    return /\b(esta|ta) funcionando\b/.test(n)
-      ? `Tô funcionando sim${quem}. Pode mandar.`
-      : `Boa${quem}. Sou o Michelangelo. E aí, o que pegou?`;
-  }
+  if(/^(obrigado|obrigada|valeu)\b/.test(n)) return operatorName?`Boa, ${operatorName}. Tamo junto.`:"Boa. Tamo junto.";
+  if(/^(perfeito|entendi|beleza|show)\b/.test(n)) return `Beleza${quem}. Vamos nessa.`;
+  if(/\b(esta|ta) funcionando\b/.test(n)) return `Tô funcionando sim${quem}. Pode mandar.`;
+  if(/^tudo bem/.test(n)) return `Tudo bem${quem}. E contigo?`;
+  if(/^bom dia/.test(n)) return `Bom dia${quem}. E aí, o que pegou?`;
+  if(/^boa tarde/.test(n)) return `Boa tarde${quem}. Que que pegou?`;
+  if(/^boa noite/.test(n)) return `Boa noite${quem}. E aí?`;
+  const variants=[`E aí${quem}. Tudo bem?`,`Oi${quem}. Que que pegou?`,`Boa${quem}. E aí?`,`Opa${quem}. Pode mandar.`];
+  const seed=[...String(text||"")].reduce((a,c)=>a+c.charCodeAt(0),0)+Number(historyCount||0);
+  return variants[Math.abs(seed)%variants.length];
+}
+export function generalFallbackReply(text,operatorName="",historyCount=0){
+  const n=norm(text).trim();
+  if(isGreeting(text)||/\b(esta|ta) funcionando\b/.test(n)||/^(ola|oi|opa|alo|bom dia|boa tarde|boa noite|e ai|obrigado|obrigada|valeu|perfeito|entendi|beleza|show)\b/.test(n))
+    return greetingReply(text,operatorName,historyCount);
   if(/\bcomo (usar|uso|funciona|comeco|comecar)\b|\bo que voce faz\b|\bpara que serve\b/.test(n)){
     return ["Funciona assim:",
       "1. Novo chat: jogue texto, informação ou documento; eu identifico se é cliente novo ou existente, sem duplicar.",
@@ -424,6 +435,8 @@ export function validateGeneralAiText(txt, sourceText=""){
   if(/aprov\w* garantid|garanto|prometo|com certeza (vai|sera) aprov|taxa garantida/.test(norm(t))) return "";
   if(/como posso (te |lhe )?ajuda|posso te ajudar hoje|primeira coisa que voce precisa (resolver|discutir)|prazer trabalhar com voce|estou aqui para (te |lhe )?ajudar|como posso ser util|em que posso (te |lhe )?ajudar/.test(norm(t))) return "";
   const source=norm(sourceText);
+  if(/\b(sou o michelangelo|meu nome e michelangelo|aqui e o michelangelo)\b/.test(norm(t))&&
+     !/quem e voce|seu nome|como voce se chama|qual.*nome/.test(source)) return "";
   for(const m of t.matchAll(/\d+[.,]\d+\s*%/g)) if(!source.includes(norm(m[0]))) return "";
   for(const m of t.matchAll(/r\$\s*[\d.]+/gi)) if(!source.includes(norm(m[0]))) return "";
   t=t.split("\n").map(x=>x.trim()).filter(Boolean).slice(0,14).join("\n");
@@ -465,6 +478,8 @@ export function classifyContext({text="",fields={},hasFiles=false,currentClientN
   if(contextChoice==="general") return {context:"general",reason:"operador confirmou pergunta geral"};
   if(contextChoice==="client") return {context:"client",reason:"operador confirmou que é de cliente"};
   if(hasFiles) return {context:"client",reason:"documento/arquivo é intake de cliente"};
+  if(parseClientFolderCommand(text)||parseClientFieldUpdate(text))
+    return {context:"client",reason:"comando operacional de cliente (pasta/atualizar campo)"};
   if(isClientNavigationCommand(text)) return {context:"client",reason:"comando de entrar/abrir cliente existente"};
   // Histórico/transcrição longa de processo colada (mesmo no Assistente
   // geral) é cliente: nome/identificadores + banco/imóvel/matrícula/laudo/
@@ -574,6 +589,8 @@ export function validateAiText(txt, data){
   if(!t) return "";
   if(/aprov\w* garantid|garanto|prometo|com certeza (vai|sera) aprov|taxa garantida/.test(norm(t))) return "";
   if(/como posso (te |lhe )?ajuda|posso te ajudar hoje|primeira coisa que voce precisa (resolver|discutir)|prazer trabalhar com voce|estou aqui para (te |lhe )?ajudar|como posso ser util|em que posso (te |lhe )?ajudar/.test(norm(t))) return "";
+  if(/\b(sou o michelangelo|meu nome e michelangelo|aqui e o michelangelo)\b/.test(norm(t))&&
+     !/quem e voce|seu nome|como voce se chama|qual.*nome/.test(source)) return "";
   if(/\d+[.,]\d+\s*%/.test(t)) return ""; // taxa percentual nunca vem da IA sem fonte
   const allowed=new Set([data?.renda,data?.valorImovel,data?.entrada,data?.fgts].filter(Boolean).map(v=>String(Number(v))));
   for(const m of t.matchAll(/r\$\s*([\d.]+)/gi)){
@@ -584,3 +601,132 @@ export function validateAiText(txt, data){
   return t;
 }
 export function summary(d, action){ return analystReply({data:d, action}); }
+
+
+// --- Comandos operacionais de cliente (pasta / abrir / atualizar campo) ---
+// Não são pergunta de regra: não buscam base, não citam fonte e não listam
+// todas as pendências. Nome falado/transcrito pode vir curto ou distorcido:
+// correlaciona sem truncar e, em dúvida, pede confirmação com candidatos.
+const NAME_STOP=/\s+(?:e\s+)?(?:atualiza|atualizar|corrige|corrigir|muda|mudar|altera|alterar|coloca|registra|para\s+atualizar|pra\s+atualizar)\b.*$/i;
+function cleanSpokenName(raw){
+  let name=String(raw||"").replace(NAME_STOP,"").replace(/[.!?,;:]+$/,"").trim();
+  name=name.replace(/^(?:o|a|do|da|de|cliente|conversa|pasta|triagem|parte)\s+/i,"").trim();
+  if(!name||isGenericClientName(name)) return "";
+  if(/^(como|qual|quais|onde|quando|quem)\b/i.test(norm(name))) return "";
+  const words=name.split(/\s+/);
+  if(words.length>7||words.some(w=>!/^[A-Za-zÁÉÍÓÚÂÊÔÃÕÇáéíóúâêôãõç'-]+$/.test(w))) return "";
+  const particles=new Set(["de","da","do","das","dos","e"]);
+  return words.map((w,i)=>particles.has(norm(w))&&i>0?norm(w)
+    :w[0].toUpperCase()+w.slice(1).toLowerCase()).join(" ");
+}
+export function parseClientFolderCommand(text){
+  const raw=String(text||"").trim(); const n=norm(raw);
+  if(/^(como|qual|quais|onde|quando|por ?que)\b/.test(n)) return null; // procedimento genérico
+  const m=raw.match(/\b(abre|abrir|cria|criar|monta|montar|organiza|organizar|prepara|preparar)\b[^.?!]{0,30}?\bpasta\b\s*(?:do|da|de|para|pra)?\s*(?:cliente\s+)?(.+)$/i);
+  if(!m) return null;
+  const name=cleanSpokenName(m[2]);
+  if(!name) return null;
+  return {action:/^(cria|criar|monta|montar)$/i.test(m[1])?"create":"open",name};
+}
+export function parseClientTargetName(text){
+  const raw=String(text||"").trim();
+  const folder=parseClientFolderCommand(raw);
+  if(folder) return folder.name;
+  let m=raw.match(/\b(?:conversa|parte|triagem|pasta)\s+(?:do|da|de)\s+(?:cliente\s+)?([A-Za-zÁÉÍÓÚÂÊÔÃÕÇáéíóúâêôãõç' -]+)$/i)
+    ||raw.match(/\b(?:conversa|parte|triagem|pasta)\s+(?:do|da|de)\s+(?:cliente\s+)?([A-Za-zÁÉÍÓÚÂÊÔÃÕÇáéíóúâêôãõç' -]+?)(?:\s+e\s+(?:atualiza|corrige|muda|altera)|\s*,|\s+para\s+atualizar)/i)
+    ||raw.match(/\b(?:entra|entrar|abre|abrir|mostra|mostrar|vai|ir)\b[^.?!]{0,40}?\bcliente\s+([A-Za-zÁÉÍÓÚÂÊÔÃÕÇáéíóúâêôãõç' -]+)$/i);
+  if(m) return cleanSpokenName(m[1]);
+  return "";
+}
+const UPDATE_FIELDS=[
+  ["nascimento",/data de nascimento|nascimento/,"data de nascimento"],
+  ["telefone",/telefone|whatsapp|celular/,"telefone/WhatsApp"],
+  ["email",/e-?mail/,"e-mail"],
+  ["cpf",/\bcpf\b/,"CPF"],
+  ["banco",/\bbanco\b/,"banco pretendido"],
+  ["cidade",/\bcidade\b/,"cidade do imóvel"],
+  ["valorImovel",/valor do imovel/,"valor do imóvel"],
+  ["entrada",/\bentrada\b/,"entrada"],
+  ["fgts",/\bfgts\b/,"saldo de FGTS"],
+  ["prazo",/\bprazo\b/,"prazo pretendido"],
+  ["renda",/\brenda\b/,"renda relatada"],
+  ["estadoCivil",/estado civil/,"estado civil"],
+  ["origem",/\borigem\b/,"origem"],
+  ["corretor",/\bcorretor\b/,"corretor/parceiro"],
+];
+export function parseClientFieldUpdate(text){
+  const raw=String(text||"").trim(); const n=norm(raw);
+  if(!/\b(atualiza|atualizar|corrige|corrigir|muda|mudar|altera|alterar|coloca|colocar|registra|registrar)\b/.test(n)) return null;
+  const found=UPDATE_FIELDS.find(([,re])=>re.test(n));
+  if(!found) return {field:"",label:"",value:"",missingField:true};
+  const [field,,label]=found;
+  const fields=extract(raw);
+  let value=fields[field]||"";
+  if(!value){
+    const after=raw.split(/\b(?:para|pra|como|:|=)\b/i).slice(1).join(" ").replace(/[.!?]+$/,"").trim();
+    if(after&&after.length<=80&&!/^(atualiza|corrige|muda|altera)\b/i.test(after)) value=after;
+  }
+  if(field==="nascimento"&&value&&!/^\d{4}-\d{2}-\d{2}$/.test(value)){
+    const d=value.match(/(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+    value=d?`${d[3]}-${d[2].padStart(2,"0")}-${d[1].padStart(2,"0")}`:"";
+  }
+  if(field==="nascimento"&&value){
+    const d=new Date(value+"T00:00:00Z");
+    if(Number.isNaN(d.getTime())||d.toISOString().slice(0,10)!==value) value="";
+  }
+  return {field,label,value,missingValue:!value};
+}
+function editDistance(a,b){
+  const dp=Array.from({length:a.length+1},(_,i)=>[i,...Array(b.length).fill(0)]);
+  for(let j=0;j<=b.length;j++) dp[0][j]=j;
+  for(let i=1;i<=a.length;i++) for(let j=1;j<=b.length;j++)
+    dp[i][j]=Math.min(dp[i-1][j]+1,dp[i][j-1]+1,dp[i-1][j-1]+(a[i-1]===b[j-1]?0:1));
+  return dp[a.length][b.length];
+}
+const nameTokens=name=>norm(name).split(/\s+/).filter(w=>w&&!["de","da","do","das","dos","e"].includes(w));
+export function matchClientByName(clients,rawName){
+  const wanted=nameTokens(rawName);
+  if(!wanted.length) return {status:"none",candidates:[]};
+  const scored=(clients||[]).filter(c=>c.data?.nome&&!isGenericClientName(c.data.nome)).map(c=>{
+    const tokens=nameTokens(c.data.nome); let score=0,exact=0,fuzzy=0;
+    for(const w of wanted){
+      if(tokens.includes(w)){score+=30;exact++;}
+      else if(tokens.some(t=>t.length>=4&&w.length>=4&&editDistance(w,t)<=1)){score+=16;fuzzy++;}
+      else if(tokens.some(t=>t.startsWith(w)||w.startsWith(t))){score+=10;fuzzy++;}
+    }
+    const full=wanted.join(" ")===tokens.join(" ");
+    const subset=wanted.every(w=>tokens.includes(w));
+    const firstLast=wanted.length>=2&&wanted[0]===tokens[0]&&wanted[wanted.length-1]===tokens[tokens.length-1];
+    if(full) score+=60; else if(subset&&firstLast) score+=45; else if(subset) score+=25;
+    const firstMatch=tokens[0]===wanted[0]||(tokens[0].length>=4&&wanted[0].length>=4&&editDistance(wanted[0],tokens[0])<=1);
+    return {client:c,score,exact,fuzzy,firstMatch,strong:full||(subset&&firstLast)||(wanted.length===1&&exact===1)};
+  }).filter(x=>x.score>=30&&x.firstMatch&&(wanted.length===1||x.exact+x.fuzzy>=2)).sort((a,b)=>b.score-a.score);
+  if(!scored.length) return {status:"none",candidates:[]};
+  const top=scored[0], second=scored[1];
+  // Nome distorcido (fuzzy) ou empate: confirma antes, nunca cria/abre no chute.
+  if(top.strong&&(!second||top.score-second.score>=20))
+    return {status:"linked",client:top.client,candidates:scored.slice(0,3)};
+  return {status:"doubt",candidates:scored.slice(0,3)};
+}
+// Texto falado ≠ texto exibido: na ligação, confirmação curta/resumo de uma
+// frase. Pendências ficam escritas na tela/Triagem; lista só se pedirem
+// explicitamente para ler.
+export function shortSpokenReply(reply,requestText=""){
+  const raw=String(reply||"").trim();
+  const wantsRead=/\b(le|ler|leia|fala|fale|diz|diga)\b[^.?!]{0,30}\bpendencias\b/.test(norm(requestText));
+  if(wantsRead){
+    const m=raw.match(/Pendências \(\d+\):\n([\s\S]*?)(?:\n\nPróximo passo:|\n\nPergunta|$)/);
+    const list=m?m[1].replace(/^\d+[.)]\s*/gm,"").split("\n").filter(Boolean).join("; "):"";
+    return list?`Pendências: ${list}.`:"Sem pendências.";
+  }
+  let text=raw.split(/\n\s*\n/)[0]
+    .split(/\n(?:O que já está ok|Pendências|Próximo passo|Pergunta para destravar|Fontes da base|Leitura do analista|Ação executada)/)[0]
+    .replace(/^\s*\d+[.)]\s*/gm,"").replace(/[#*_`>]/g,"").replace(/\s+/g," ").trim();
+  const pend=raw.match(/Pendências \((\d+)\)/);
+  if(pend&&Number(pend[1])>0&&!/pendência/i.test(text))
+    text+=` São ${pend[1]} pendências, deixei a lista escrita na tela.`;
+  const sentences=text.match(/[^.!?…]+[.!?…]+|[^.!?…]+$/g)||[text];
+  text=sentences.slice(0,2).join(" ").trim();
+  if(text.length>260) text=text.slice(0,257).trim()+"…";
+  return text;
+}

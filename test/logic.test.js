@@ -53,7 +53,7 @@ test("ficha CRM CB e mensagem WhatsApp em lista numerada, sem inventar",()=>{
 });
 
 import { detectIntent, isExplicitAllClientsQuestion, isDynamicQuestion, dynamicAnswer, analystReply, clientsOverview,
-  divergences, nextQuestion, validateAiText, phaseOf, isGreeting, isGeneralKnowledgeQuestion, classifyContext, isConversationalGeneral, generalFallbackReply, validateGeneralAiText } from "../src/logic.js";
+  divergences, nextQuestion, validateAiText, phaseOf, isGreeting, isGeneralKnowledgeQuestion, classifyContext, isConversationalGeneral, generalFallbackReply, validateGeneralAiText, greetingReply, parseClientFolderCommand, parseClientFieldUpdate, matchClientByName, shortSpokenReply, needsKnowledge } from "../src/logic.js";
 
 test("intenção: status, ficha, WhatsApp, lista e regra dinâmica",()=>{
   assert.equal(detectIntent("como está a Juliana?"),"status");
@@ -81,7 +81,8 @@ test("intenção: status, ficha, WhatsApp, lista e regra dinâmica",()=>{
   assert.ok(isConversationalGeneral("olá, você está funcionando?"));
   assert.equal(classifyContext({text:"olá, você está funcionando?",fields:extract("olá, você está funcionando?")}).context,"general");
   assert.ok(isConversationalGeneral("me ajuda a organizar minhas tarefas"));
-  assert.match(generalFallbackReply("olá","Cadinho"),/Boa, Cadinho\. Sou o Michelangelo\. E aí, o que pegou\?/);
+  assert.doesNotMatch(generalFallbackReply("olá","Cadinho",5),/Sou o Michelangelo/);
+  assert.match(generalFallbackReply("olá","Cadinho",5),/Cadinho/);
   assert.match(generalFallbackReply("você está funcionando?","Cadinho"),/Tô funcionando sim, Cadinho/);
   assert.equal(generalFallbackReply("obrigado","Cadinho"),"Boa, Cadinho. Tamo junto.");
   assert.doesNotMatch(generalFallbackReply("olá, você está funcionando?"),/Não localizado nas fontes atuais|como posso ajud|primeira coisa|prazer trabalhar/i);
@@ -132,4 +133,27 @@ test("validação da IA: descarta taxa/promessa/valor inventado, aceita leitura 
   assert.match(validateAiText("Renda relatada de R$ 12.000 ainda precisa de comprovante.",d),/comprovante/);
   assert.match(clientsOverview([{data:{...emptyClient(),nome:"A Teste"},progress:50,pendencias:3}]),
     /1\. A Teste — 50% • 3 pendência\(s\)/);
+});
+
+
+test("regressão Michelangelo: saudação, pasta, atualizar campo e voz curta",()=>{
+  assert.doesNotMatch(greetingReply("oi","Cadinho",9),/Sou o Michelangelo/);
+  assert.equal(validateGeneralAiText("Oi, Cadinho. Sou o Michelangelo.","oi"),"");
+  assert.deepEqual(parseClientFolderCommand("abre a pasta do Maurício de Sá"),{action:"open",name:"Maurício de Sá"});
+  assert.equal(parseClientFolderCommand("como organizar a pasta do cliente?"),null);
+  assert.equal(needsKnowledge("abre a pasta do Maurício de Sá"),false);
+  assert.equal(needsKnowledge("como organizar a pasta do cliente?"),true);
+  const clients=[{id:1,data:{...emptyClient(),nome:"Maurício Miranda Sá"}},
+                 {id:2,data:{...emptyClient(),nome:"Juliana Teste Pereira"}}];
+  assert.equal(matchClientByName(clients,"Maurício de Sá").client.id,1); // sem truncar, correlaciona
+  assert.equal(matchClientByName(clients,"Mauricio Mirada Sa").status,"doubt"); // distorcido confirma
+  assert.equal(matchClientByName(clients,"Pessoa Inexistente").status,"none");
+  const up=parseClientFieldUpdate("abre a conversa da Juliana Teste Pereira e atualiza a data de nascimento para 15/03/1992");
+  assert.equal(up.field,"nascimento"); assert.equal(up.value,"1992-03-15");
+  assert.equal(parseClientFieldUpdate("atualiza a data de nascimento").missingValue,true);
+  const full="Situação atual: Juliana\n\nPendências (3):\n1. CPF\n2. Telefone\n3. E-mail\n\nPróximo passo: cobrar";
+  const spoken=shortSpokenReply(full,"quais são as pendências?");
+  assert.doesNotMatch(spoken,/CPF|Telefone|E-mail/);
+  assert.match(spoken,/lista escrita na tela/);
+  assert.match(shortSpokenReply(full,"lê as pendências"),/CPF; Telefone; E-mail/);
 });

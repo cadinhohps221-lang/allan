@@ -1,6 +1,6 @@
 import { HTML } from "./ui.js";
 import { D1Store, SupabaseStore, HttpError } from "./store.js";
-import { emptyClient, extract, classifyDoc, pendencias, progress, correlate, ficha, whatsappMsg, norm, normalizeClientData, detectIntent, isExplicitAllClientsQuestion, dynamicAnswer, analystReply, clientsOverview, divergences, validateAiText, phaseOf, okItems, nextQuestion, parseOnlyName, confirmationAnswer, isGreeting, isGeneralKnowledgeQuestion, isGenericClientName, classifyContext, isConversationalGeneral, isDynamicQuestion, needsKnowledge, parseMemoryCommand, generalFallbackReply, dynamicGuardReply, validateGeneralAiText, isClientNavigationCommand } from "./logic.js";
+import { emptyClient, extract, classifyDoc, pendencias, progress, correlate, ficha, whatsappMsg, norm, normalizeClientData, detectIntent, isExplicitAllClientsQuestion, dynamicAnswer, analystReply, clientsOverview, divergences, validateAiText, phaseOf, okItems, nextQuestion, parseOnlyName, confirmationAnswer, isGreeting, isGeneralKnowledgeQuestion, isGenericClientName, classifyContext, isConversationalGeneral, isDynamicQuestion, needsKnowledge, parseMemoryCommand, generalFallbackReply, dynamicGuardReply, validateGeneralAiText, isClientNavigationCommand, greetingReply, parseClientFolderCommand, parseClientFieldUpdate, parseClientTargetName, matchClientByName, shortSpokenReply } from "./logic.js";
 
 const capFirst = s => s ? s[0].toUpperCase()+s.slice(1) : s;
 const json = (o, status=200) => new Response(JSON.stringify(o), {status, headers:{"content-type":"application/json; charset=utf-8"}});
@@ -28,7 +28,8 @@ export const PERSONALITY = [
  "Uma pergunta por vez. Humor leve só quando cabe. Chame o operador pelo nome quando souber, sem repetir em toda frase.",
  "Nunca diga: 'como posso ajudá-lo hoje?', 'qual é a primeira coisa que você precisa resolver ou discutir hoje?', 'é um prazer trabalhar com você', 'estou aqui para te ajudar' ou qualquer frase corporativa/robótica desse tipo.",
  "Tom de referência: 'Boa, Cadinho. E aí, o que pegou?' · 'Entendi. Vamos por partes.' · 'Isso aí já adiantou bem. Falta só...' · 'Beleza, já deixei organizado.'",
- "Saudação/agradecimento: responda curto e humano, sem listar capacidades sem pedirem. Avanço: comemore em uma frase. Pendência: sem bronca, diga o que falta e o próximo passo.",
+ "Saudação/agradecimento: responda curto e humano, variando, sem se reapresentar no meio da conversa (nada de 'Sou o Michelangelo' salvo se perguntarem quem você é) e sem listar capacidades sem pedirem. Avanço: comemore em uma frase. Pendência: sem bronca, diga o que falta e o próximo passo.",
+ "Comando operacional (abrir cliente/pasta, atualizar um campo): confirme curto o que fez, sem citar fonte e sem listar todas as pendências salvo pedido explícito. Na voz, pendências ficam escritas na tela; fale só confirmação/resumo de uma frase.",
  "Em cliente/processo, mantenha o rigor Agilizar: situação atual, o que já está ok, pendências e próximo passo quando fizer sentido. Nunca invente dado nem regra."
 ].join(" ");
 const AI_SYSTEM = [
@@ -166,7 +167,12 @@ async function generalKnowledgeReply(env, store, text){
       reply=n?`Pronto, esqueci ${n===1?"isso":n+" memórias"}. Se quiser, me conta de novo do jeito certo que eu guardo.`:"Não achei essa memória por aqui. Me diz com outras palavras o que você quer que eu esqueça?";
     }
     await store.addGeneralMessage("assistant",reply,[],{mode:"memory"});
-    return {reply,entries:[],usage:null,mode:"memory"};
+    return {reply,entries:[],usage:null,mode:"memory",canUseAsOrientation:false,spokenReply:shortSpokenReply(reply,text)};
+  }
+  if(isGreeting(text)){
+    reply=greetingReply(text,operatorName,history.length);
+    if(store.mode==="supabase") await store.addGeneralMessage("assistant",reply,[],{mode:"conversation"});
+    return {reply,entries:[],usage:null,mode:"conversation",canUseAsOrientation:false,spokenReply:shortSpokenReply(reply,text)};
   }
   const dynamicEntries=dynamic?entries.filter(isAuthoritativeDynamicEntry):entries;
   if(dynamic&&!dynamicEntries.length){
@@ -198,9 +204,10 @@ async function generalKnowledgeReply(env, store, text){
       if(txt&&(cited.length||!dynamic)){
         usage=result.usage;
         const citedEntries=usableEntries.filter(e=>cited.includes(String(e.id)));
-        let shown=(citedEntries.length?citedEntries:usableEntries.slice(0,1)).slice(0,2);
+        let shown=citedEntries.slice(0,2);
         if(shown.length===2&&(shown[1].score??99)<(shown[0].score??99)*0.6) shown=shown.slice(0,1);
-        reply=txt+"\n\nFontes da base:\n"+shown.map((e,i)=>`${i+1}. ${sourceLine(e)}`).join("\n");
+        entries=shown;
+        reply=shown.length?txt+"\n\nFontes da base:\n"+shown.map((e,i)=>`${i+1}. ${sourceLine(e)}`).join("\n"):txt;
       }
     }
   }else if(dynamic){
@@ -214,11 +221,14 @@ async function generalKnowledgeReply(env, store, text){
       {role:"user",content:(operatorName?`Operador: ${operatorName}\n`:"")+text}]});
     const txt=result?validateGeneralAiText(result.text,text):"";
     if(txt){ reply=txt; usage=result.usage; mode="conversation-ai"; }
-    else { reply=generalFallbackReply(text,operatorName); mode="conversation-fallback"; }
+    else { reply=generalFallbackReply(text,operatorName,history.length); mode="conversation-fallback"; }
   }
+  const shownEntries=mode==="knowledge"?entries.slice(0,2):[];
   if(store.mode==="supabase")
-    await store.addGeneralMessage("assistant",reply,entries.map(e=>e.id),{ai_usage:usage,mode});
-  return {reply,entries:mode==="dynamic-guard"?[]:entries.slice(0,5),usage,mode};
+    await store.addGeneralMessage("assistant",reply,shownEntries.map(e=>e.id),{ai_usage:usage,mode});
+  return {reply,entries:shownEntries,usage,mode,
+    canUseAsOrientation:mode==="knowledge"&&shownEntries.length>0,
+    spokenReply:shortSpokenReply(reply,text)};
 }
 function makeStore(env, req){
   if(env.SUPABASE_URL || env.SUPABASE_PUBLISHABLE_KEY){
@@ -273,8 +283,9 @@ const worker = {
           return worker.fetch(new Request(new URL("/api/message",req.url),{
             method:"POST",headers:req.headers,body:JSON.stringify(body)}),env);
         }
-        const {reply,entries,usage,mode}=await generalKnowledgeReply(env,store,text);
-        return json({reply,mode,knowledge:entries.map(e=>({id:e.id,bank:e.bank,title:e.title,source:e.source_name||e.source_type||null})),aiUsage:usage});
+        const {reply,entries,usage,mode,canUseAsOrientation,spokenReply}=await generalKnowledgeReply(env,store,text);
+        return json({reply,mode,canUseAsOrientation:!!canUseAsOrientation,spokenReply,
+          knowledge:entries.map(e=>({id:e.id,bank:e.bank,title:e.title,source:e.source_name||e.source_type||null})),aiUsage:usage});
       }
       if(url.pathname==="/api/general-to-client"&&req.method==="POST"){
         store.require("general_chat.use"); store.require("clients.edit");
@@ -348,6 +359,73 @@ const worker = {
         const answerEarly=!files.length?confirmationAnswer(text):"";
         const contextDecision=classifyContext({text,fields,hasFiles:files.length>0,
           currentClientName:currentClient?.data?.nome||"",contextChoice:body.contextChoice||""});
+
+        // Comando operacional: abrir/criar pasta ou abrir cliente + atualizar
+        // UM campo. Troca de verdade para a conversa/triagem dele, confirma
+        // curto, sem fonte e sem listar todas as pendências.
+        const folderCmd=!files.length?parseClientFolderCommand(text):null;
+        const updateCmd=!files.length?parseClientFieldUpdate(text):null;
+        if(folderCmd||updateCmd){
+          const targetName=folderCmd?.name||parseClientTargetName(text)||fields.nome||"";
+          let target=null, created=false;
+          if(body.confirmClientId!==undefined&&body.confirmClientId!==null&&String(body.confirmClientId)!=="0")
+            target=clients.find(c=>String(c.id)===String(body.confirmClientId))||null;
+          if(!target&&targetName){
+            const match=matchClientByName(clients,targetName);
+            if(match.status==="linked") target=match.client;
+            else if(match.status==="doubt"&&body.confirmClientId===undefined){
+              const reply=`Só para não misturar: você quis dizer ${match.candidates.map(c=>c.client.data.nome).join(" ou ")}?`;
+              return json({clientId:currentClient?.id||null,context:currentClient?"client":"general",
+                contextLabel:currentClient?"Cliente: "+currentClient.data.nome:"Assistente geral",
+                needsConfirmation:true,reply,spokenReply:reply,
+                candidates:match.candidates.map(c=>({id:c.client.id,nome:c.client.data.nome}))});
+            }else if(match.status==="none"&&body.confirmClientId===undefined){
+              const reply=`Não encontrei ${targetName} nos clientes. Não criei ninguém ainda; quer criar esse cliente novo?`;
+              return json({clientId:null,context:"general",contextLabel:"Assistente geral",
+                needsConfirmation:true,reply,spokenReply:reply,candidates:[]});
+            }
+          }
+          if(!target&&!targetName&&currentClient&&!isGenericClientName(currentClient.data.nome))
+            target=currentClient;
+          if(!target&&body.confirmClientId!==undefined&&String(body.confirmClientId)==="0"&&targetName){
+            target=await store.createClient({...emptyClient(),nome:targetName}); created=true;
+          }
+          if(!target){
+            const reply="De qual cliente? Me diga o nome completo que eu entro sem misturar.";
+            return json({clientId:null,context:"general",contextLabel:"Assistente geral",reply,spokenReply:reply});
+          }
+          const quem=operatorName||body.operator||"Cadinho";
+          let reply;
+          if(updateCmd?.missingField){
+            reply=`Entrei na conversa de ${target.data.nome}. Qual campo você quer atualizar?`;
+          }else if(updateCmd?.missingValue){
+            reply=`Entrei na conversa de ${target.data.nome}. Qual é ${updateCmd.field==="nascimento"?"a data de nascimento":("o novo valor de "+updateCmd.label)}?`;
+          }else if(updateCmd){
+            const beforePend=pendencias(target.data);
+            const beforeValue=target.data[updateCmd.field]||"";
+            target.data=normalizeClientData({...target.data,[updateCmd.field]:updateCmd.value});
+            await store.saveClient(target.id,target.data);
+            const afterPend=pendencias(target.data);
+            const shown=updateCmd.field==="nascimento"
+              ?target.data.nascimento.split("-").reverse().join("/")
+              :target.data[updateCmd.field];
+            const lowered=beforePend.length>afterPend.length;
+            reply=(created?`Pronto, ${quem}. Criei e entrei na conversa de ${target.data.nome}`
+                          :`Pronto, ${quem}. Entrei na conversa de ${target.data.nome}`)+
+              (beforeValue===target.data[updateCmd.field]
+                ?` e ${updateCmd.label} já estava ${shown}.`
+                :` e atualizei ${updateCmd.label} para ${shown}.`)+
+              (lowered?` A pendência de ${updateCmd.label} baixou.`:"");
+          }else{
+            reply=created
+              ?`Pronto, ${quem}. Criei a pasta e entrei na conversa de ${target.data.nome}, com a triagem aberta.`
+              :`Pronto, ${quem}. Abri a pasta de ${target.data.nome}: conversa e triagem dele na tela.`;
+          }
+          await store.recordExchange(target.id,operatorName||body.operator,text,reply);
+          return json({clientId:target.id,context:"client",contextLabel:"Cliente: "+target.data.nome,
+            navigation:true,openTriage:true,alreadyThere:!!currentClient&&String(currentClient.id)===String(target.id),
+            reply,spokenReply:shortSpokenReply(reply,text)});
+        }
         // Navegação explícita: entrar/abrir cliente existente abre conversa
         // + triagem dele, sem duplicar, sem alterar cadastro e sem listar
         // pendências de todos. Se já estiver nele, só confirma.
@@ -381,7 +459,7 @@ const worker = {
             ?`Já estamos na conversa de ${target.data.nome}, Cadinho. Triagem aberta do lado; ${pend?pend+" pendência(s) só dele(a)":"sem pendências ✓"}.`
             :`Pronto, Cadinho. Entrei na conversa de ${target.data.nome} e abri a triagem dele(a); ${pend?pend+" pendência(s) só dele(a)":"sem pendências ✓"}.`;
           await store.recordExchange(target.id,operatorName||body.operator,text,reply);
-          return json({clientId:target.id,context:"client",contextLabel:"Cliente: "+target.data.nome,navigation:true,openTriage:true,alreadyThere:already,reply});
+          return json({clientId:target.id,context:"client",contextLabel:"Cliente: "+target.data.nome,navigation:true,openTriage:true,alreadyThere:already,reply,spokenReply:shortSpokenReply(reply,text)});
         }
         if(!files.length&&inNewChat&&contextDecision.context==="doubt"&&!body.contextChoice&&!(pendingNameEarly&&answerEarly)&&body.confirmClientId===undefined){
           return json({clientId:null,context:"doubt",contextLabel:"Dúvida de contexto — nada salvo",
@@ -394,13 +472,14 @@ const worker = {
             reply:"Entendido, é de um cliente. Qual cliente? Me diga o nome completo ou jogue um documento/informação com identificação. Ainda não salvei nada."});
         }
         if(!files.length&&inNewChat&&intent!=="list"&&(contextDecision.context==="general"||body.contextChoice==="general")&&!(pendingNameEarly&&answerEarly)){
-          const {reply,entries,usage,mode}=await generalKnowledgeReply(env,store,text);
+          const {reply,entries,usage,mode,canUseAsOrientation,spokenReply}=await generalKnowledgeReply(env,store,text);
           return json({clientId:null,general:true,context:"general",contextLabel:"Assistente geral",mode,
-            reply,
+            reply,canUseAsOrientation:!!canUseAsOrientation,spokenReply,
             knowledge:entries.map(e=>({id:e.id,bank:e.bank,title:e.title,source:e.source_name||e.source_type||null})),aiUsage:usage});
         }
         if(!files.length&&currentClient&&!isGenericClientName(currentClient.data.nome)&&isGreeting(text)){
-          const reply=`Olá! Estou na conversa de ${currentClient.data.nome}. Pode jogar informação/documento, pedir a situação, a ficha CRM CB ou a mensagem de WhatsApp.`;
+          const reply=greetingReply(text,operatorName||body.operator||"",1).replace(/\?$/,"")+
+            `. Estamos na conversa de ${currentClient.data.nome}; pode mandar.`;
           await store.recordExchange(currentClient.id,operatorName||body.operator,text,reply);
           return json({clientId:currentClient.id,context:"client",contextLabel:"Cliente: "+currentClient.data.nome,reply});
         }
@@ -495,8 +574,8 @@ const worker = {
           const ctx=current||(corr?.status==="linked"?corr.client:null);
           const reply=dynamicAnswer(ctx?{...ctx.data,...(fields.banco?{banco:fields.banco}:{})}:(fields.banco?{banco:fields.banco}:null));
           if(ctx){ await store.recordExchange(ctx.id,operatorName||body.operator,text,reply);
-            return json({clientId:ctx.id,reply}); }
-          return json({clientId:null,reply});
+            return json({clientId:ctx.id,reply,spokenReply:shortSpokenReply(reply,text)}); }
+          return json({clientId:null,reply,spokenReply:shortSpokenReply(reply,text)});
         }
         let target=null, action="";
         if(body.confirmClientId!==undefined&&body.confirmClientId!==null){
@@ -568,7 +647,8 @@ const worker = {
         }
         reply=await aiReply(env,{question:text,deterministic:reply,data:target.data,history,clients,intent,operator:operatorName||body.operator||""});
         await store.insertMessage(target.id,"assistant",reply,"");
-        return json({clientId:target.id,context:"client",contextLabel:"Cliente: "+(target.data.nome||"Sem nome"),reply});
+        return json({clientId:target.id,context:"client",contextLabel:"Cliente: "+(target.data.nome||"Sem nome"),reply,
+          spokenReply:shortSpokenReply(reply,text)});
       }
       return json({error:"rota não encontrada"},404);
     }catch(e){
