@@ -16,3 +16,10 @@ migrations_dir = "migrations"
 # Workers AI (opcional): sem este binding a aplicação usa o fallback determinístico.
 [ai]
 binding = "AI"
+
+# Supabase (projeto allan). A chave abaixo é publishable (pública, protegida
+# por RLS/Auth), não é secret. Nunca use secret/service_role no navegador,
+# no código ou neste repositório.
+[vars]
+SUPABASE_URL = "https://mlanwjlplzxzcjhowstu.supabase.co"
+SUPABASE_PUBLISHABLE_KEY = "sb_publishable_BD04mhRhmt_DdBhVwKisiQ_d1goGM2b"

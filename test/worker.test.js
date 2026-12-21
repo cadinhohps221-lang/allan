@@ -50,6 +50,7 @@ test("script da tela compila (regressão: regex de PDF quebrava todos os botões
   assert.match(script,/oninput='fieldEdit\(this\)'/); assert.match(script,/onblur='fieldBlur\(\)'/);
   assert.match(script,/Salvo automaticamente/); assert.match(script,/badge ok/);
   assert.match(script,/doneBanner/); assert.match(script,/fichaPreview/); assert.match(script,/whatsPreview/); assert.match(script,/execCommand/); assert.match(HTML,/\.badge\.ok\{background:#2e7d32\}/);
+  for(const marker of ["triagePanel","emptyChat","suggestions","fileChip","SpeechRecognition","copyMessage","revealReply","Base de conhecimento","CLIENTES RECENTES","Chat geral — sem cliente"]) assert.match(HTML,new RegExp(marker));
 });
 
 test("sem binding DB: erro claro com instruções, sem fingir que salvou",async()=>{

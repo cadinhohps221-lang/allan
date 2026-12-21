@@ -1,0 +1,148 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import worker from "../src/index.js";
+import { emptyClient } from "../src/logic.js";
+
+const operator = { id: "op-1", name: "Admin Teste", email: "admin@exemplo.com", role: "admin", active: true, permissions: [] };
+function fakeSupabase() {
+  const calls = [];
+  const client = { id: "client-1", legacy_id: 2, name: "Juliana Teste Pereira",
+    triage_data: { ...emptyClient(), nome: "Juliana Teste Pereira" }, progress: 5, updated_at: "2026-12-21T00:00:00Z" };
+  const fetch = async (url, opts = {}) => {
+    calls.push({ url, opts });
+    const json = (body, status = 200) => new Response(JSON.stringify(body),
+      { status, headers: { "content-type": "application/json" } });
+    if (url.endsWith("/auth/v1/user")) return json({ id: "op-1", email: operator.email });
+    if (url.includes("/rest/v1/operators?")) return json([operator]);
+    if (url.includes("/rest/v1/clients?") && (!opts.method || opts.method === "GET")) return json([client]);
+    if (url.includes("/rest/v1/clients?") && opts.method === "PATCH") {
+      const body = JSON.parse(opts.body);
+      return json([{ ...client, triage_data: body.triage_data, progress: body.progress }]);
+    }
+    if (url.includes("/rest/v1/pendencies?") && (!opts.method || opts.method === "GET")) return json([]);
+    if (url.includes("/rest/v1/messages") && opts.method === "POST") {
+      const body = JSON.parse(opts.body);
+      return json([{ id: "msg-" + calls.length, ...body }]);
+    }
+    if (url.includes("/rest/v1/messages?")) return json([]);
+    if (url.includes("/storage/v1/object/client-documents/client-1/")) {
+      if (opts.method === "POST") return json({ Key: "ok" });
+      return new Response("pdf-original", { headers: { "content-type": "application/pdf" } });
+    }
+    if (url.includes("/rest/v1/documents?") && (!opts.method || opts.method === "GET")) {
+      if (url.includes("sha256=eq.")) return json([]);
+      if (url.includes("requirement_code=eq.")) return json([]);
+      if (url.includes("id=eq.doc-1")) return json([{ id: "doc-1", client_id: "client-1",
+        original_name: "04-comprovantes-renda.pdf", mime_type: "application/pdf",
+        storage_path: "client-1/doc-1-04-comprovantes-renda.pdf" }]);
+      return json([]);
+    }
+    if (url.endsWith("/rest/v1/documents") && opts.method === "POST") {
+      const body = JSON.parse(opts.body);
+      return json([{ id: "doc-1", ...body }]);
+    }
+    if (url.includes("/rest/v1/rpc/match_knowledge")) return json([]);
+    if (url.endsWith("/rest/v1/knowledge_entries") && opts.method === "POST")
+      return json([{ id: "kb-new", ...JSON.parse(opts.body) }]);
+    if (url.includes("/rest/v1/knowledge_entries?")) return json([{
+      id: "kb-1", bank: "Caixa", topic: "FGTS", title: "Quesito teste",
+      question: "Pode usar FGTS?", content: "Conteúdo de teste da base.", status: "active", approved_at: "2026-12-21T00:00:00Z", source_name: "Fonte teste" }]);
+    if (url.endsWith("/rest/v1/general_messages") && opts.method === "POST") {
+      return json([{ id: "g-" + calls.length, ...JSON.parse(opts.body) }]);
+    }
+    if (url.includes("/rest/v1/pending_client_creations")) return json([]);
+    if (url.includes("/rest/v1/history")) return json([]);
+    if (url.includes("/rest/v1/pendencies")) return json([]);
+    return json({ message: "rota fake não simulada: " + url }, 500);
+  };
+  return { calls, env: { SUPABASE_URL: "https://example.supabase.co",
+    SUPABASE_PUBLISHABLE_KEY: "sb_publishable_teste", SUPABASE_FETCH: fetch } };
+}
+const req = (path, body, token = "jwt-teste") => new Request("https://allank.example" + path, {
+  method: body ? "POST" : "GET",
+  headers: { authorization: "Bearer " + token, ...(body ? { "content-type": "application/json" } : {}) },
+  body: body ? JSON.stringify(body) : undefined,
+});
+
+test("Supabase: exige login e usa JWT do operador com chave publicável", async () => {
+  const { env, calls } = fakeSupabase();
+  let r = await worker.fetch(req("/api/clients", null, ""), env);
+  assert.equal(r.status, 401);
+  r = await worker.fetch(req("/api/clients"), env);
+  assert.equal(r.status, 200);
+  assert.equal((await r.json()).clients[0].id, "client-1");
+  assert.ok(calls.every(c => c.opts.headers.apikey === "sb_publishable_teste"));
+  assert.ok(calls.some(c => c.opts.headers.Authorization === "Bearer jwt-teste"));
+});
+
+test("Supabase: upload original fica vinculado ao cliente e download é do mesmo cliente", async () => {
+  const { env, calls } = fakeSupabase();
+  const dataBase64 = Buffer.from("pdf-original").toString("base64");
+  let r = await worker.fetch(req("/api/message", {
+    clientId: "client-1", text: "",
+    files: [{ name: "04-comprovantes-renda.pdf", mime: "application/pdf", size: 12,
+      text: "Comprovante de renda Juliana Teste Pereira", dataBase64 }],
+  }), env);
+  const j = await r.json(); assert.equal(r.status, 200, JSON.stringify(j));
+  assert.equal(j.clientId, "client-1");
+  assert.match(j.reply, /original guardado no cliente/);
+  const upload = calls.find(c => c.url.includes("/storage/v1/object/client-documents/client-1/") && c.opts.method === "POST");
+  assert.ok(upload);
+  const docInsert = calls.find(c => c.url.endsWith("/rest/v1/documents") && c.opts.method === "POST");
+  const doc = JSON.parse(docInsert.opts.body);
+  assert.equal(doc.client_id, "client-1");
+  assert.equal(doc.uploaded_by, "op-1");
+  assert.ok(doc.sha256);
+  assert.ok(doc.storage_path.startsWith("client-1/"));
+
+  r = await worker.fetch(req("/api/clients/client-1/documents/doc-1/download"), env);
+  assert.equal(r.status, 200);
+  assert.equal(await r.text(), "pdf-original");
+});
+
+test("chat geral usa base de conhecimento sem contexto de cliente", async () => {
+  const { env, calls } = fakeSupabase();
+  const r = await worker.fetch(req("/api/general-message", { text: "Pode usar FGTS na Caixa?" }), env);
+  assert.equal(r.status, 200);
+  const j = await r.json();
+  assert.match(j.reply, /Quesito teste/);
+  assert.ok(!calls.some(c => c.url.includes("/rest/v1/clients")));
+  const general = calls.filter(c => c.url.endsWith("/rest/v1/general_messages"))
+    .map(c => JSON.parse(c.opts.body));
+  assert.equal(general.length, 2);
+  assert.ok(general.every(m => m.operator_id === "op-1" && !("client_id" in m)));
+});
+
+
+test("chat geral: embedding bge-m3, modelo 70B, JSON estruturado e fonte citada", async () => {
+  const { env, calls } = fakeSupabase();
+  const models = [];
+  env.AI = { run: async (model) => {
+    models.push(model);
+    if (model === "@cf/baai/bge-m3") return { data: [Array(1024).fill(0.01)] };
+    return { response: JSON.stringify({ resposta: "Resposta só da base.", fontes: ["kb-1"] }) };
+  }};
+  const r = await worker.fetch(req("/api/general-message", { text: "Pode usar FGTS na Caixa?" }), env);
+  const j = await r.json();
+  assert.equal(r.status, 200, JSON.stringify(j));
+  assert.match(j.reply, /Resposta só da base/);
+  assert.match(j.reply, /Fonte teste/);
+  assert.deepEqual(models, ["@cf/baai/bge-m3", "@cf/meta/llama-3.3-70b-instruct-fp8-fast"]);
+  assert.equal(j.aiUsage.model, "@cf/meta/llama-3.3-70b-instruct-fp8-fast");
+  assert.ok(calls.some(c => c.url.includes("/rest/v1/rpc/match_knowledge")));
+});
+
+test("base: salvar gera embedding e sem aprovação fica rascunho", async () => {
+  const { env, calls } = fakeSupabase();
+  env.AI = { run: async () => ({ data: [Array(1024).fill(0.02)] }) };
+  const r = await worker.fetch(req("/api/knowledge", {
+    title: "Quesito futuro", content: "Texto para subir depois.", bank: "Caixa",
+    topic: "FGTS", approved: false, status: "active",
+  }), env);
+  assert.equal(r.status, 200);
+  const insert = calls.find(c => c.url.endsWith("/rest/v1/knowledge_entries") && c.opts.method === "POST");
+  const body = JSON.parse(insert.opts.body);
+  assert.equal(body.status, "draft");
+  assert.equal(body.approved_at, null);
+  assert.match(body.embedding, /^\[0\.02/);
+});

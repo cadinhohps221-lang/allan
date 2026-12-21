@@ -1,4 +1,5 @@
 import { HTML } from "./ui.js";
+import { D1Store, SupabaseStore, HttpError } from "./store.js";
 import { emptyClient, extract, classifyDoc, pendencias, progress, correlate, ficha, whatsappMsg, norm, normalizeClientData, detectIntent, dynamicAnswer, analystReply, clientsOverview, divergences, validateAiText, phaseOf, okItems, nextQuestion, parseOnlyName, confirmationAnswer } from "./logic.js";
 
 const capFirst = s => s ? s[0].toUpperCase()+s.slice(1) : s;
@@ -21,22 +22,6 @@ export async function ensureSchema(env){
   else for(const sql of SCHEMA) await env.DB.prepare(sql).run();
   schemaReadyFor.add(env.DB);
 }
-async function allClients(env){
-  let {results} = await env.DB.prepare("SELECT id,data FROM clients ORDER BY updated_at DESC,id DESC").all();
-  if(!results.length){
-    const marina={...emptyClient(),nome:"Marina Exemplo da Silva",origem:"Indicação de corretor",estadoCivil:"Casado(a)",
-      composicaoRenda:"Só o 1º proponente",conjugeRenda:"Não",renda:"11000",tipoRenda:"CLT",cidade:"Recife/PE",
-      valorImovel:"500000",entrada:"150000",prazo:"360",isExample:true,
-      observacoes:"Cliente fictícia de teste. Chegou pelo WhatsApp, indicação de corretor."};
-    await env.DB.prepare("INSERT INTO clients(data) VALUES(?)").bind(JSON.stringify(marina)).run();
-    ({results} = await env.DB.prepare("SELECT id,data FROM clients ORDER BY id DESC").all());
-  }
-  return results.map(r=>{const data=normalizeClientData(JSON.parse(r.data));
-    return {id:r.id,data,progress:progress(data),pendencias:pendencias(data).length,pendenciasList:pendencias(data)};});
-}
-async function saveClient(env,id,data){
-  await env.DB.prepare("UPDATE clients SET data=?,updated_at=CURRENT_TIMESTAMP WHERE id=?").bind(JSON.stringify(data),id).run();
-}
 const AI_SYSTEM = [
  "Você é o Analista de Processos da Agilizar Processos Imobiliários, analista completo de processos de financiamento imobiliário. Responda em pt-BR, direto e curto (no máximo 5 linhas).",
  "A triagem determinística fornecida é a fonte de verdade: nunca contradiga, nunca sobrescreva campo, nunca invente dado, nome, valor, taxa, parcela, percentual, prazo aprovado, FGTS, MCMV, enquadramento ou regra de banco.",
@@ -46,6 +31,50 @@ const AI_SYSTEM = [
  "Não repita a lista de pendências nem a ficha: elas já vão na resposta. Sua parte é só a leitura do analista: o que a situação significa e qual o próximo passo prático.",
  "Quando listar itens, use lista numerada. Não misture clientes.",
 ].join("\n");
+
+export const AI_MODELS = {
+  important: "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+  simple: "@cf/meta/llama-3.1-8b-instruct",
+  embedding: "@cf/baai/bge-m3",
+};
+const approxTokens = value => Math.max(1, Math.ceil(String(value || "").length / 4));
+export function aiUsage(model, input, output) {
+  const inputTokens = approxTokens(input), outputTokens = approxTokens(output);
+  // Cloudflare publishes Neuron rates for the 70B model; other models are
+  // recorded by tokens only, never presented as an exact bill/quota balance.
+  const neurons = model === AI_MODELS.important
+    ? Math.round(inputTokens * 26668 / 1e6 + outputTokens * 204805 / 1e6) : null;
+  return { model, input_tokens_approx: inputTokens, output_tokens_approx: outputTokens,
+    neurons_approx: neurons, free_daily_neurons: 10000 };
+}
+async function runAi(env, {important = true, messages, maxTokens = 500, temperature = 0.15}) {
+  if (!env.AI) return null;
+  const models = important ? [AI_MODELS.important, AI_MODELS.simple] : [AI_MODELS.simple, AI_MODELS.important];
+  for (const model of models) {
+    try {
+      const r = await env.AI.run(model, {messages, max_tokens: maxTokens, temperature});
+      const text = String(r.response || "").trim();
+      if (text) return {text, usage: aiUsage(model, JSON.stringify(messages), text)};
+    } catch { /* reserva/fallback determinístico */ }
+  }
+  return null;
+}
+export async function embedText(env, text) {
+  if (!env.AI || !String(text || "").trim()) return null;
+  try {
+    const r = await env.AI.run(AI_MODELS.embedding, {text: [String(text).slice(0, 12000)]});
+    const vector = r?.data?.[0] || r?.result?.data?.[0] || null;
+    return Array.isArray(vector) && vector.length === 1024 ? vector : null;
+  } catch { return null; }
+}
+function parseJsonObject(text) {
+  const raw = String(text || "").trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
+  try { return JSON.parse(raw); } catch {
+    const start = raw.indexOf("{"), end = raw.lastIndexOf("}");
+    if (start < 0 || end <= start) return null;
+    try { return JSON.parse(raw.slice(start, end + 1)); } catch { return null; }
+  }
+}
 async function aiReply(env, {question, deterministic, data, history=[], clients=[], intent}){
   // Intenções em que a resposta determinística já é completa e segura:
   // IA não entra (não pode inventar regra nem estragar ficha/mensagem copiável).
@@ -61,75 +90,141 @@ async function aiReply(env, {question, deterministic, data, history=[], clients=
     historicoRecente:history.slice(-10).map(m=>({de:m.role==="user"?"equipe":"analista",texto:String(m.text||"").slice(0,600)})),
   };
   const messages=[
-    {role:"system",content:AI_SYSTEM},
+    {role:"system",content:AI_SYSTEM+"\nResponda somente JSON válido: {\"leitura\":\"...\",\"proximo_passo\":\"...\"}. Sem markdown."},
     {role:"user",content:`Mensagem da equipe: ${question||"(documentos anexados)"}\n\nContexto completo (fonte de verdade):\n${JSON.stringify(context)}\n\nResposta determinística já montada (não repita):\n${deterministic.slice(0,3000)}\n\nEscreva só a leitura do analista, curta, sem inventar nada.`}];
-  for(const model of ["@cf/meta/llama-3.3-70b-instruct-fp8-fast","@cf/meta/llama-3.1-8b-instruct"]){
-    try{
-      const r=await env.AI.run(model,{messages,max_tokens:350,temperature:0.2});
-      const txt=validateAiText(r.response||"",data);
-      if(txt) return deterministic+"\n\nLeitura do analista:\n"+txt;
-      return deterministic; // IA inventou/prometeu: descarta, fica o determinístico
-    }catch{ /* tenta o próximo modelo; sem IA, fallback determinístico */ }
+  const important = intent !== "question" || Boolean(data) || String(question || "").length > 180;
+  const result = await runAi(env, {important, messages, maxTokens:350, temperature:0.15});
+  if (!result) return deterministic;
+  const parsed = parseJsonObject(result.text);
+  const candidate = parsed ? [parsed.leitura, parsed.proximo_passo ? "Próximo passo: "+parsed.proximo_passo : ""].filter(Boolean).join("\n") : result.text;
+  const txt = validateAiText(candidate, data);
+  return txt ? deterministic+"\n\nLeitura do analista:\n"+txt : deterministic;
+}
+function makeStore(env, req){
+  if(env.SUPABASE_URL || env.SUPABASE_PUBLISHABLE_KEY){
+    if(!env.SUPABASE_URL || !env.SUPABASE_PUBLISHABLE_KEY)
+      throw new HttpError(503,"Supabase aguardando configuração da chave publicável no Worker.",{setup:"Configure SUPABASE_URL e SUPABASE_PUBLISHABLE_KEY (chave publicável, não secret) nas variáveis do Worker allank e faça redeploy."});
+    const auth=req.headers.get("authorization")||""; const token=/^Bearer\s+(.+)$/i.test(auth)?auth.replace(/^Bearer\s+/i,"").trim():"";
+    return new SupabaseStore(env,token);
   }
-  return deterministic;
+  return new D1Store(env);
 }
-async function recordExchange(env, clientId, operator, userText, reply){
-  await env.DB.prepare("INSERT INTO messages(client_id,role,operator,text) VALUES(?,?,?,?)")
-    .bind(clientId,"user",String(operator||""),userText).run();
-  await env.DB.prepare("INSERT INTO messages(client_id,role,operator,text) VALUES(?,?,?,?)")
-    .bind(clientId,"assistant","",reply).run();
-}
-const pendingKey=body=>String(body.sessionId||body.operator||"default").slice(0,120);
-async function getPendingName(env,body){
-  const fromBody=parseOnlyName(body.pendingNewClientName||"");
-  if(fromBody) return fromBody;
-  const {results}=await env.DB.prepare("SELECT name FROM pending_client_creations WHERE session_key=?").bind(pendingKey(body)).all();
-  return results[0]?.name||"";
-}
-async function setPendingName(env,body,name){
-  await env.DB.prepare("INSERT INTO pending_client_creations(session_key,name) VALUES(?,?) ON CONFLICT(session_key) DO UPDATE SET name=excluded.name,created_at=CURRENT_TIMESTAMP")
-    .bind(pendingKey(body),name).run();
-}
-async function clearPendingName(env,body){
-  await env.DB.prepare("DELETE FROM pending_client_creations WHERE session_key=?").bind(pendingKey(body)).run();
-}
-async function recentHistory(env, clientId){
-  if(!clientId) return [];
-  const {results}=await env.DB.prepare("SELECT role,operator,text,created_at FROM messages WHERE client_id=? ORDER BY id DESC LIMIT 12").bind(clientId).all();
-  return [...results].reverse();
+async function requireStore(env,req){
+  const store=makeStore(env,req);
+  if(store.mode==="supabase") await store.authenticate();
+  else await ensureSchema(env);
+  return store;
 }
 export default {
   async fetch(req, env){
     const url=new URL(req.url);
     try{
       if(url.pathname==="/" ) return new Response(HTML,{headers:{"content-type":"text/html; charset=utf-8"}});
-      if(!env.DB) return json({error:"Binding D1 'DB' não configurado neste Worker. Sem banco, nada é salvo.",setup:SETUP,db:false},500);
-      await ensureSchema(env);
+      if(url.pathname==="/api/config"&&req.method==="GET"){
+        return json({mode:env.SUPABASE_URL?"supabase":"d1-legacy",
+          supabaseUrl:env.SUPABASE_URL||null,
+          supabasePublishableKey:env.SUPABASE_PUBLISHABLE_KEY||null,
+          configured:!!(env.SUPABASE_URL&&env.SUPABASE_PUBLISHABLE_KEY)});
+      }
       if(url.pathname==="/api/health"&&req.method==="GET"){
-        const {results}=await env.DB.prepare("SELECT COUNT(*) AS n FROM clients").all();
-        return json({ok:true,db:true,ai:!!env.AI,clients:results[0]?.n??0});
+        const store=makeStore(env,req);
+        if(store.mode!=="supabase"){ if(!env.DB) return json({error:"Binding D1 'DB' não configurado neste Worker. Sem banco, nada é salvo.",setup:SETUP,db:false},500); await ensureSchema(env); }
+        return json({...await store.health(),ai:!!env.AI,aiModels:env.AI?AI_MODELS:null});
       }
-      if(url.pathname==="/api/clients"&&req.method==="GET") return json({clients:await allClients(env)});
-      let m=url.pathname.match(/^\/api\/clients\/(\d+)\/messages$/);
+      if(!env.SUPABASE_URL&&!env.DB) return json({error:"Binding D1 'DB' não configurado neste Worker. Sem banco, nada é salvo.",setup:SETUP,db:false},500);
+      const store=await requireStore(env,req);
+      const operatorName=store.operator?(store.operator.name||store.operator.email):null;
+      if(url.pathname==="/api/me"&&req.method==="GET"){
+        return json({mode:store.mode,operator:store.operator});
+      }
+      if(url.pathname==="/api/me/claim-admin"&&req.method==="POST"){
+        if(store.mode!=="supabase") return json({error:"login Supabase não configurado"},400);
+        return json({operator:await store.claimFirstAdmin()});
+      }
+      if(url.pathname==="/api/operators"&&req.method==="GET") return json({operators:await store.operators()});
+      let m=url.pathname.match(/^\/api\/operators\/([^/]+)$/);
+      if(m&&req.method==="PATCH") return json({operator:await store.updateOperator(decodeURIComponent(m[1]),await req.json())});
+      if(url.pathname==="/api/general-messages"&&req.method==="GET")
+        return json({messages:await store.generalMessages()});
+      if(url.pathname==="/api/general-message"&&req.method==="POST"){
+        const body=await req.json(); const text=String(body.text||"").slice(0,20000);
+        if(!text.trim()) return json({error:"mensagem vazia"},400);
+        const embedding=await embedText(env,text);
+        const entries=await store.searchKnowledge(text,embedding);
+        await store.addGeneralMessage("user",text,[],{embedding_model:embedding?AI_MODELS.embedding:null});
+        let reply, usage=null;
+        if(!entries.length){
+          reply="Não localizado nas fontes atuais da base de conhecimento; a confirmar. Não vou inventar regra de banco, taxa, parcela, FGTS ou MCMV sem fonte vigente cadastrada e aprovada.";
+        }else{
+          const sources=entries.map((e,i)=>`${i+1}. ${e.bank?e.bank+" — ":""}${e.title} — Fonte: ${e.source_name||e.source_type||"base cadastrada"}${e.valid_until?" (válida até "+e.valid_until+")":""}`).join("\n");
+          reply="Base de conhecimento (sem dados de cliente):\n"+entries.map((e,i)=>
+            `${i+1}. ${e.bank?e.bank+" — ":""}${e.title}: ${String(e.content).slice(0,900)}`).join("\n")+"\n\nFontes da base:\n"+sources;
+          const result=await runAi(env,{important:true,maxTokens:650,temperature:0.1,messages:[
+            {role:"system",content:"Você é o Analista de Processos em chat geral, sem nenhum dado de cliente. Responda somente JSON válido {\"resposta\":\"...\",\"fontes\":[\"id\"]}. Use só os trechos fornecidos e cite apenas IDs fornecidos. Se não estiver no trecho, resposta deve dizer: não localizado nas fontes atuais; a confirmar. Não invente taxa, parcela, FGTS, MCMV, aprovação ou regra de banco. Liste em números quando listar."},
+            {role:"user",content:`Pergunta: ${text}\n\nTrechos:\n${entries.map(e=>`[id=${e.id}; banco=${e.bank||"geral"}; produto=${e.product||"geral"}; assunto=${e.subject||e.topic}] ${e.title}: ${e.content}`).join("\n\n")}`}]});
+          if(result){
+            usage=result.usage;
+            const parsed=parseJsonObject(result.text);
+            const allowed=new Set(entries.map(e=>String(e.id)));
+            const cited=Array.isArray(parsed?.fontes)?parsed.fontes.map(String).filter(id=>allowed.has(id)):[];
+            const candidate=parsed?.resposta||result.text;
+            const txt=cited.length?validateAiText(candidate,null):"";
+            if(txt) reply=txt+"\n\nFontes da base:\n"+sources;
+          }
+        }
+        await store.addGeneralMessage("assistant",reply,entries.map(e=>e.id),{ai_usage:usage});
+        return json({reply,knowledge:entries.map(e=>({id:e.id,bank:e.bank,title:e.title,source:e.source_name||e.source_type||null})),aiUsage:usage});
+      }
+      if(url.pathname==="/api/general-to-client"&&req.method==="POST"){
+        store.require("general_chat.use"); store.require("clients.edit");
+        const body=await req.json();
+        const client=(await store.allClients()).find(c=>String(c.id)===String(body.clientId));
+        if(!client) return json({error:"cliente não encontrado"},404);
+        const text=String(body.text||"").slice(0,20000);
+        if(!text.trim()) return json({error:"orientação vazia"},400);
+        const orientation="Orientação vinda do Assistente geral (confirmada pelo operador):\n"+text;
+        await store.insertMessage(client.id,"assistant",orientation,"");
+        await store.history("general.orientation_added_to_client",client.id,{}, "client",client.id);
+        return json({ok:true,clientId:client.id});
+      }
+      if(url.pathname==="/api/knowledge"&&req.method==="GET") return json({entries:await store.knowledge()});
+      if(url.pathname==="/api/knowledge"&&req.method==="POST"){
+        const entry=await req.json();
+        if(!String(entry.title||"").trim()||!String(entry.content||"").trim())
+          return json({error:"título e conteúdo da base são obrigatórios"},400);
+        const embedding=await embedText(env,[entry.bank,entry.product,entry.subject||entry.topic,entry.title,entry.question,entry.content].filter(Boolean).join("\n"));
+        return json({entry:await store.saveKnowledge(entry,embedding),embedding:!!embedding});
+      }
+      if(url.pathname==="/api/clients"&&req.method==="GET") return json({clients:await store.allClients()});
+      m=url.pathname.match(/^\/api\/clients\/([^/]+)\/messages$/);
+      if(m&&req.method==="GET") return json({messages:await store.messages(decodeURIComponent(m[1]))});
+      m=url.pathname.match(/^\/api\/clients\/([^/]+)\/documents$/);
+      if(m&&req.method==="GET") return json({documents:await store.documents(decodeURIComponent(m[1]))});
+      m=url.pathname.match(/^\/api\/clients\/([^/]+)\/documents\/([^/]+)\/download$/);
       if(m&&req.method==="GET"){
-        const {results}=await env.DB.prepare("SELECT id,role,operator,text,created_at FROM messages WHERE client_id=? ORDER BY id").bind(+m[1]).all();
-        return json({messages:results});
+        const {doc,response}=await store.downloadDocument(decodeURIComponent(m[1]),decodeURIComponent(m[2]));
+        return new Response(response.body,{headers:{"content-type":doc.mime_type||"application/octet-stream",
+          "content-disposition":`attachment; filename="${String(doc.original_name).replace(/"/g,"")}"`}});
       }
-      m=url.pathname.match(/^\/api\/clients\/(\d+)\/save$/);
+      m=url.pathname.match(/^\/api\/clients\/([^/]+)\/save$/);
       if(m&&req.method==="POST"){
         const body=await req.json().catch(()=>null);
         if(!body||typeof body.data!=="object"||!body.data) return json({error:"dados da triagem ausentes"},400);
-        const existing=(await allClients(env)).find(x=>x.id===+m[1]);
+        const id=decodeURIComponent(m[1]);
+        const existing=(await store.allClients()).find(x=>String(x.id)===String(id));
         if(!existing) return json({error:"cliente não encontrado"},404);
         const data=normalizeClientData({...existing.data,...body.data});
-        await saveClient(env,+m[1],data);
-        const pend=pendencias(data);
-        return json({ok:true,client:{id:+m[1],data,progress:progress(data),pendencias:pend.length,pendenciasList:pend}});
+        const client=await store.saveClient(id,data);
+        return json({ok:true,client});
       }
-      m=url.pathname.match(/^\/api\/clients\/(\d+)\/copy$/);
+      m=url.pathname.match(/^\/api\/clients\/([^/]+)\/copy$/);
       if(m&&req.method==="GET"){
-        const c=(await allClients(env)).find(x=>x.id===+m[1]); if(!c) return json({error:"cliente não encontrado"},404);
-        return json({text:url.searchParams.get("kind")==="whatsapp"?whatsappMsg(c.data):ficha(c.data)});
+        const kind=url.searchParams.get("kind")==="whatsapp"?"whatsapp":"ficha";
+        store.require(kind==="whatsapp"?"copy.whatsapp":"copy.ficha");
+        const c=(await store.allClients()).find(x=>String(x.id)===decodeURIComponent(m[1]));
+        if(!c) return json({error:"cliente não encontrado"},404);
+        await store.history(kind==="whatsapp"?"copy.whatsapp":"copy.ficha",c.id,{}, "client",c.id);
+        return json({text:kind==="whatsapp"?whatsappMsg(c.data):ficha(c.data)});
       }
       if(url.pathname==="/api/message"&&req.method==="POST"){
         const body=await req.json();
@@ -141,44 +236,43 @@ export default {
         // Documento prevalece sobre texto para dado objetivo.
         const fields={...textFields,...fileFields};
         const intent=detectIntent(text,files.length>0);
-        const clients=await allClients(env);
+        const clients=await store.allClients();
         // Regra do Cadinho: só o nome, sem dados/documento, NÃO cria direto.
         // Pergunta "Deseja criar um novo cliente?" e só cria após confirmação.
         const onlyName=!files.length&&intent==="info"&&Object.keys(fields).every(k=>k==="nome")
           ?parseOnlyName(text):"";
-        const pendingName=await getPendingName(env,body);
+        const pendingName=parseOnlyName(body.pendingNewClientName||"")||await store.getPendingName(body);
         const answer=!files.length?confirmationAnswer(text):"";
         const createNamedClient=async name=>{
           const data={...emptyClient(),nome:name};
-          const r=await env.DB.prepare("INSERT INTO clients(data) VALUES(?)").bind(JSON.stringify(data)).run();
-          const target={id:r.meta.last_row_id,data};
+          const target=await store.createClient(data);
           const reply=analystReply({data,action:"cliente novo criado após confirmação; conversa/triagem dele aberta."});
-          await recordExchange(env,target.id,body.operator,name,reply);
+          await store.recordExchange(target.id,operatorName||body.operator,name,reply);
           return json({clientId:target.id,reply});
         };
         if(pendingName&&body.confirmClientId!==undefined&&body.confirmClientId!==null){
-          await clearPendingName(env,body);
-          if(+body.confirmClientId===0) return createNamedClient(pendingName);
-          const target=clients.find(c=>c.id===+body.confirmClientId);
+          await store.clearPendingName(body);
+          if(String(body.confirmClientId)==="0") return createNamedClient(pendingName);
+          const target=clients.find(c=>String(c.id)===String(body.confirmClientId));
           if(target){
             const reply=analystReply({data:target.data,action:"reconheci o cliente existente confirmado por você e abri a conversa dele, sem duplicar."});
-            await recordExchange(env,target.id,body.operator,pendingName,reply);
+            await store.recordExchange(target.id,operatorName||body.operator,pendingName,reply);
             return json({clientId:target.id,reply});
           }
         }
         if(pendingName&&answer){
-          await clearPendingName(env,body);
+          await store.clearPendingName(body);
           if(answer==="no"){
             const reply="Não criei um novo cliente. Me passe mais informações ou documentos para eu identificar/correlacionar.";
-            const current=body.clientId?clients.find(c=>c.id===+body.clientId):null;
-            if(current){ await recordExchange(env,current.id,body.operator,text,reply);
+            const current=body.clientId?clients.find(c=>String(c.id)===String(body.clientId)):null;
+            if(current){ await store.recordExchange(current.id,operatorName||body.operator,text,reply);
               return json({clientId:current.id,reply}); }
             return json({clientId:null,reply});
           }
           const corr=correlate(clients,{nome:pendingName},pendingName);
           if(corr.status==="linked"){
             const reply=analystReply({data:corr.client.data,action:"já existia cliente com esse nome; abri a conversa dele, sem duplicar."});
-            await recordExchange(env,corr.client.id,body.operator,pendingName,reply);
+            await store.recordExchange(corr.client.id,operatorName||body.operator,pendingName,reply);
             return json({clientId:corr.client.id,reply});
           }
           if(corr.status==="doubt"){
@@ -188,12 +282,12 @@ export default {
           }
           return createNamedClient(pendingName);
         }
-        if(pendingName&&!answer) await clearPendingName(env,body);
+        if(pendingName&&!answer) await store.clearPendingName(body);
         if(onlyName&&body.confirmClientId===undefined){
           const corr=correlate(clients,{nome:onlyName},onlyName);
           if(corr.status==="linked"){
             const reply=analystReply({data:corr.client.data,action:"reconheci o cliente existente e abri a conversa dele, sem duplicar."});
-            await recordExchange(env,corr.client.id,body.operator,text,reply);
+            await store.recordExchange(corr.client.id,operatorName||body.operator,text,reply);
             return json({clientId:corr.client.id,reply});
           }
           if(corr.status==="doubt"){
@@ -201,16 +295,16 @@ export default {
               reply:"Encontrei possível correspondência com cliente existente. Confirme para eu não duplicar nem misturar:",
               candidates:corr.candidates.map(c=>({id:c.client.id,nome:c.client.data.nome}))});
           }
-          await setPendingName(env,body,onlyName);
+          await store.setPendingName(body,onlyName);
           return json({clientId:body.clientId||null,needsCreateConfirmation:true,
             pendingNewClientName:onlyName,reply:"Deseja criar um novo cliente?"});
         }
         if(onlyName&&body.confirmClientId!==undefined&&body.confirmClientId!==null){
-          if(+body.confirmClientId===0) return createNamedClient(onlyName);
-          const target=clients.find(c=>c.id===+body.confirmClientId);
+          if(String(body.confirmClientId)==="0") return createNamedClient(onlyName);
+          const target=clients.find(c=>String(c.id)===String(body.confirmClientId));
           if(target){
             const reply=analystReply({data:target.data,action:"reconheci o cliente existente confirmado por você e abri a conversa dele, sem duplicar."});
-            await recordExchange(env,target.id,body.operator,text,reply);
+            await store.recordExchange(target.id,operatorName||body.operator,text,reply);
             return json({clientId:target.id,reply});
           }
         }
@@ -220,8 +314,8 @@ export default {
         // na conversa aberta só para a tela não perder a resposta.
         if(!files.length&&intent==="list"){
           const reply=clientsOverview(clients);
-          const current=body.clientId?clients.find(c=>c.id===+body.clientId):null;
-          if(current){ await recordExchange(env,current.id,body.operator,text,reply);
+          const current=body.clientId?clients.find(c=>String(c.id)===String(body.clientId)):null;
+          if(current){ await store.recordExchange(current.id,operatorName||body.operator,text,reply);
             return json({clientId:current.id,reply}); }
           return json({clientId:null,reply});
         }
@@ -230,23 +324,23 @@ export default {
         // pergunta é contexto, não atualização de cadastro).
         const infoKeys=Object.keys(fields).filter(k=>k!=="nome");
         if(!files.length&&intent==="dynamic"&&infoKeys.every(k=>k==="banco")){
-          const current=body.clientId?clients.find(c=>c.id===+body.clientId):null;
+          const current=body.clientId?clients.find(c=>String(c.id)===String(body.clientId)):null;
           const corr=current?null:correlate(clients,fields,combined);
           const ctx=current||(corr?.status==="linked"?corr.client:null);
           const reply=dynamicAnswer(ctx?{...ctx.data,...(fields.banco?{banco:fields.banco}:{})}:(fields.banco?{banco:fields.banco}:null));
-          if(ctx){ await recordExchange(env,ctx.id,body.operator,text,reply);
+          if(ctx){ await store.recordExchange(ctx.id,operatorName||body.operator,text,reply);
             return json({clientId:ctx.id,reply}); }
           return json({clientId:null,reply});
         }
         let target=null, action="";
         if(body.confirmClientId!==undefined&&body.confirmClientId!==null){
-          if(+body.confirmClientId>0){ target=clients.find(c=>c.id===+body.confirmClientId); action="vinculado ao cliente confirmado por você, sem duplicar"; }
+          if(String(body.confirmClientId)!=="0"){ target=clients.find(c=>String(c.id)===String(body.confirmClientId)); action="vinculado ao cliente confirmado por você, sem duplicar"; }
         } else if(body.clientId){
-          target=clients.find(c=>c.id===+body.clientId);
+          target=clients.find(c=>String(c.id)===String(body.clientId));
           // Mesmo dentro de uma conversa: se identificadores apontam forte para outro cliente, correlaciona lá.
           const corr=correlate(clients,fields,combined);
-          if(corr.status==="linked"&&corr.client.id!==body.clientId){ target=corr.client; action=`informação reconhecida como de ${target.data.nome||"outro cliente"} (${corr.why.join(", ")}), tratada na conversa dele, sem duplicar`; }
-          else if(corr.status==="doubt"&&corr.candidates.some(c=>c.client.id!==body.clientId)){
+          if(corr.status==="linked"&&String(corr.client.id)!==String(body.clientId)){ target=corr.client; action=`informação reconhecida como de ${target.data.nome||"outro cliente"} (${corr.why.join(", ")}), tratada na conversa dele, sem duplicar`; }
+          else if(corr.status==="doubt"&&corr.candidates.some(c=>String(c.client.id)!==String(body.clientId))){
             return json({needsConfirmation:true,reply:"Encontrei possível correspondência com outro cliente. Confirme para eu não misturar nem duplicar:",
               candidates:corr.candidates.map(c=>({id:c.client.id,nome:c.client.data.nome}))});
           }
@@ -266,8 +360,7 @@ export default {
             return json({clientId:null,reply});
           }
           const data={...emptyClient(),...fields};
-          const r=await env.DB.prepare("INSERT INTO clients(data) VALUES(?)").bind(JSON.stringify(data)).run();
-          target={id:r.meta.last_row_id,data}; action="não encontrei correspondência, então criei um cliente novo";
+          target=await store.createClient(data); action="não encontrei correspondência, então criei um cliente novo";
         }
         // Divergências antes de aplicar: documento x cadastro, texto x cadastro.
         const divs=target?[...divergences(target.data,fileFields,"documento"),
@@ -284,25 +377,18 @@ export default {
           action=action?capFirst(action)+"; informação registrada e triagem atualizada."
                        :"Informação registrada e triagem atualizada.";
         }
-        const fileNotes=[];
+        const userText=text||files.map(f=>"[arquivo] "+f.name).join("\n");
+        const userMessage=await store.insertMessage(target.id,"user",userText,operatorName||body.operator);
+        const fileNotes=files.length?await store.saveAttachments(target,userMessage.id,files):[];
         for(const f of files){
           const type=classifyDoc(f.name,f.text||"");
-          if(type){ const doc=target.data.docs.find(d=>d.id===type); if(doc) doc.done=true;
-            fileNotes.push(`${f.name}: identificado como “${doc?.title||type}”, pendência baixada.`); }
-          else fileNotes.push(`${f.name}: recebido, mas tipo não identificado com segurança; pendência mantida para conferência.`);
+          if(type){ const doc=target.data.docs.find(d=>d.id===type); if(doc) doc.done=true; }
         }
         if(!consultOnly&&/documentos recebidos e conferidos/i.test(text)){
           for(const d of target.data.docs) if(norm(text).includes(norm(d.title).split(" ")[0])) d.done=true;
         }
-        if(applied||files.length) await saveClient(env,target.id,target.data);
-        const userText=text||files.map(f=>"[arquivo] "+f.name).join("\n");
-        const ins=await env.DB.prepare("INSERT INTO messages(client_id,role,operator,text) VALUES(?,?,?,?)")
-          .bind(target.id,"user",String(body.operator||""),userText).run();
-        for(const f of files){
-          await env.DB.prepare("INSERT INTO attachments(client_id,message_id,name,mime,size,doc_type,extracted_text) VALUES(?,?,?,?,?,?,?)")
-            .bind(target.id,ins.meta.last_row_id,String(f.name||""),String(f.mime||""),+f.size||0,classifyDoc(f.name,f.text||""),String(f.text||"").slice(0,30000)).run();
-        }
-        const history=await recentHistory(env,target.id);
+        if(applied||files.length) await store.saveClient(target.id,target.data);
+        const history=await store.recentHistory(target.id);
         let reply;
         if(intent==="dynamic"){
           // Só o guard + próximo passo, sem cartão completo do cliente.
@@ -315,11 +401,12 @@ export default {
           reply=analystReply({data:target.data,action:consultOnly?"":action,fileNotes,divs:consultOnly?[]:divs});
         }
         reply=await aiReply(env,{question:text,deterministic:reply,data:target.data,history,clients,intent});
-        await env.DB.prepare("INSERT INTO messages(client_id,role,operator,text) VALUES(?,?,?,?)").bind(target.id,"assistant","",reply).run();
+        await store.insertMessage(target.id,"assistant",reply,"");
         return json({clientId:target.id,reply});
       }
       return json({error:"rota não encontrada"},404);
     }catch(e){
+      if(e instanceof HttpError) return json({error:e.message,...e.extra},e.status);
       const msg=String(e?.message||e);
       const dbProblem=/D1|no such table|SQLITE|database/i.test(msg);
       return json({error:dbProblem?("Erro no banco D1: "+msg):msg, ...(dbProblem?{setup:SETUP,db:false}:{})},500);
