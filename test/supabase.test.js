@@ -245,3 +245,24 @@ test("Assistente geral: falha/quota da IA usa fallback conversacional claro", as
   assert.match(j.reply, /Novo chat/);
   assert.match(j.reply, /Assistente geral/);
 });
+
+test("base operacional não libera regra dinâmica e resposta objeto não vira [object Object]", async () => {
+  const rows = [
+    { id:"kb-fgts-operacional", bank:"Caixa", topic:"conformidade", subject:"SICTD", title:"SICTD Caixa", question:"", content:"Trecho operacional parcial sobre FGTS e formulários.", status:"active", approved_at:"2026-12-21T00:00:00Z", source_name:"Perfil Operacional", source_type:"perfil_operacional", source_precedence:6 },
+    { id:"kb-precedencia", bank:null, topic:"2. Precedência", subject:"2. Precedência", title:"2. Precedência", question:"Qual é a ordem de precedência das fontes?", content:"1. Help Card atual. 2. Módulo vivo do banco. 3. Normativos vigentes.", status:"active", approved_at:"2026-12-21T00:00:00Z", source_name:"Índice Mestre", source_type:"indice_mestre", source_precedence:6 },
+  ];
+  const { env } = fakeSupabase({ knowledgeRows: rows });
+  env.AI = { run: async (model) => model === "@cf/baai/bge-m3"
+    ? { data:[Array(1024).fill(0.01)] }
+    : { response: JSON.stringify({ resposta:{ texto:"A ordem começa pelo Help Card atual e depois o módulo vivo do banco." }, fontes:["kb-precedencia"] }) } };
+  let r = await worker.fetch(req("/api/general-message", { text:"como usar o FGTS?" }), env);
+  let j = await r.json();
+  assert.equal(j.mode, "dynamic-guard");
+  assert.match(j.reply, /Não localizado nas fontes atuais/);
+  assert.deepEqual(j.knowledge, []);
+  r = await worker.fetch(req("/api/general-message", { text:"Qual é a ordem de precedência das fontes?" }), env);
+  j = await r.json();
+  assert.match(j.reply, /Help Card atual/);
+  assert.match(j.reply, /Índice Mestre/);
+  assert.doesNotMatch(j.reply, /\[object Object\]/);
+});

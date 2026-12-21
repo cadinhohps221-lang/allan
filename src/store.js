@@ -351,20 +351,35 @@ export class SupabaseStore {
         });
       } catch { semantic = []; }
     }
-    const terms = String(query || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "")
-      .toLowerCase().split(/[^a-z0-9]+/).filter(t => t.length > 2).slice(0, 8);
+    const normalize = value => String(value || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+    const stem = term => term.replace(/(oes|aes)$/,"ao").replace(/s$/,"");
+    const stop = new Set(["qual","quais","como","quando","onde","quem","quanto","para","pelo","pela","sobre","entre","deve","devem","fazer","esta","esse","essa","isso","uma","uns","umas","das","dos","que","com","sem","por","ser","sao"]);
+    const terms = [...new Set(normalize(query).split(/[^a-z0-9]+/)
+      .filter(t => t.length > 2 && !stop.has(t)).map(stem))].slice(0, 10);
     const rows = await this.request(this.rest("knowledge_entries",
       "status=eq.active&approved_at=not.is.null&select=id,bank,product,topic,subject,title,question,content,valid_from,valid_until,source_id,source_name,source_type,source_url,source_precedence,approved_by,approved_at,status&order=source_precedence.asc.nullslast,updated_at.desc&limit=200"));
     const scored = rows.filter(current).map(r => {
-      const hay = `${r.bank || ""} ${r.product || ""} ${r.topic} ${r.subject || ""} ${r.title} ${r.question} ${r.content}`
-        .normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
-      const bankHit = r.bank && hay.startsWith(String(r.bank).normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase()) ? 1 : 0;
-      return { ...r, score: terms.reduce((sum, t) => sum + (hay.includes(t) ? 1 : 0), 0) + bankHit };
+      const fields = [
+        [normalize(r.title), 10], [normalize(r.subject || r.topic), 8],
+        [normalize(r.question), 6], [normalize(`${r.bank || ""} ${r.product || ""}`), 5],
+        [normalize(r.content), 1],
+      ];
+      let score = 0;
+      for (const term of terms) {
+        for (const [hay, weight] of fields) {
+          const hits = hay.split(term).length - 1;
+          if (hits) score += weight * Math.min(hits, weight === 1 ? 4 : 2);
+        }
+      }
+      const title = normalize(r.title);
+      if (terms.length > 1 && terms.every(t => title.includes(t))) score += 18;
+      if (terms.length > 1 && terms.every(t => normalize(r.content).includes(t))) score += 4;
+      return { ...r, score };
     }).filter(r => r.score > 0).sort((a, b) => b.score - a.score ||
       (a.source_precedence ?? 99) - (b.source_precedence ?? 99));
     const merged = new Map();
     for (const r of semantic.filter(current)) {
-      if ((r.similarity ?? 0) >= 0.35) merged.set(r.id, { ...r, score: 10 + (r.similarity || 0) });
+      if ((r.similarity ?? 0) >= 0.35) merged.set(r.id, { ...r, score: Math.max(0, ((r.similarity || 0) - 0.35) * 24) });
     }
     for (const r of scored) {
       const old = merged.get(r.id);

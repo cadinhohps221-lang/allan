@@ -75,6 +75,24 @@ function parseJsonObject(text) {
     try { return JSON.parse(raw.slice(start, end + 1)); } catch { return null; }
   }
 }
+function aiTextValue(value){
+  if(typeof value==="string") return value.trim();
+  if(Array.isArray(value)) return value.map(aiTextValue).filter(Boolean).join("\n");
+  if(value&&typeof value==="object"){
+    const preferred=["resposta","texto","conteudo","content","leitura","proximo_passo"];
+    const parts=preferred.filter(k=>k in value).map(k=>aiTextValue(value[k])).filter(Boolean);
+    if(parts.length) return parts.join("\n");
+    return Object.values(value).map(aiTextValue).filter(Boolean).join("\n");
+  }
+  return value==null?"":String(value).trim();
+}
+function isAuthoritativeDynamicEntry(entry){
+  const type=String(entry?.source_type||"").toLowerCase();
+  if(["help_card","bank_module","normative","screen","official_return"].includes(type)) return true;
+  if(Number(entry?.source_precedence)>0&&Number(entry.source_precedence)<=5) return true;
+  const topic=`${entry?.topic||""} ${entry?.subject||""} ${entry?.title||""}`.toLowerCase();
+  return Boolean(entry?.bank)&&/fgts|mcmv|taxa|parcela|cet|juros|enquadramento|elegib|aprov|prazo|percentual|subsidio/.test(topic);
+}
 async function aiReply(env, {question, deterministic, data, history=[], clients=[], intent}){
   // Intenções em que a resposta determinística já é completa e segura:
   // IA não entra (não pode inventar regra nem estragar ficha/mensagem copiável).
@@ -117,26 +135,32 @@ async function generalKnowledgeReply(env, store, text){
   const historyMessages=history.map(m=>({role:m.role==="user"?"user":"assistant",
     content:String(m.text||"").slice(0,900)})).filter(m=>m.content);
   let reply, usage=null, mode="conversation";
-  if(entries.length){
+  const dynamicEntries=dynamic?entries.filter(isAuthoritativeDynamicEntry):entries;
+  if(dynamic&&!dynamicEntries.length){
+    mode="dynamic-guard";
+    reply=dynamicGuardReply();
+  }else if(entries.length){
+    const usableEntries=dynamic?dynamicEntries:entries.slice(0,5);
     mode="knowledge";
-    const sources=entries.map((e,i)=>`${i+1}. ${e.bank?e.bank+" — ":""}${e.title} — Fonte: ${e.source_name||e.source_type||"base cadastrada"}${e.valid_until?" (válida até "+e.valid_until+")":""}`).join("\n");
-    reply="Base de conhecimento (sem dados de cliente):\n"+entries.map((e,i)=>
-      `${i+1}. ${e.bank?e.bank+" — ":""}${e.title}: ${String(e.content).slice(0,900)}`).join("\n")+"\n\nFontes da base:\n"+sources;
+    const sourceLine=e=>`${e.bank?e.bank+" — ":""}${e.title} — Fonte: ${e.source_name||e.source_type||"base cadastrada"}${e.valid_until?" (válida até "+e.valid_until+")":""}`;
+    reply="Segundo a base de conhecimento:\n"+usableEntries.slice(0,3).map((e,i)=>
+      `${i+1}. ${e.title}: ${String(e.content).replace(/\s+/g," ").slice(0,520)}`).join("\n")+"\n\nFontes da base:\n"+usableEntries.slice(0,3).map((e,i)=>`${i+1}. ${sourceLine(e)}`).join("\n");
     const result=await runAi(env,{important:true,maxTokens:650,temperature:0.1,messages:[
       {role:"system",content:"Você é o Analista de Processos em chat geral, sem nenhum dado de cliente. Responda em pt-BR, conversando normalmente. Responda somente JSON válido {\"resposta\":\"...\",\"fontes\":[\"id\"]}. Para regra dinâmica/factual de banco, taxa, parcela, CET, FGTS, MCMV, prazo, elegibilidade, aprovação ou peculiaridade bancária, use só os trechos fornecidos e cite apenas IDs fornecidos; se não estiver no trecho, diga: não localizado nas fontes atuais; a confirmar. Para saudação, organização do trabalho, uso da ferramenta ou ajuda genérica, converse normalmente e não force a base. Não invente dado nem regra. Liste em números quando listar."},
       ...historyMessages,
-      {role:"user",content:`Mensagem: ${text}\n\nTrechos aprovados da base:\n${entries.map(e=>`[id=${e.id}; banco=${e.bank||"geral"}; produto=${e.product||"geral"}; assunto=${e.subject||e.topic}] ${e.title}: ${e.content}`).join("\n\n")}`} ]});
+      {role:"user",content:`Mensagem: ${text}\n\nTrechos aprovados da base:\n${usableEntries.map(e=>`[id=${e.id}; banco=${e.bank||"geral"}; produto=${e.product||"geral"}; assunto=${e.subject||e.topic}] ${e.title}: ${e.content}`).join("\n\n")}`} ]});
     if(result){
       const parsed=parseJsonObject(result.text);
-      const allowed=new Set(entries.map(e=>String(e.id)));
+      const allowed=new Set(usableEntries.map(e=>String(e.id)));
       const cited=Array.isArray(parsed?.fontes)?parsed.fontes.map(String).filter(id=>allowed.has(id)):[];
-      const candidate=parsed?.resposta||result.text;
+      const candidate=aiTextValue(parsed?.resposta)||result.text;
       const txt=validateGeneralAiText(candidate,text);
       // Regra dinâmica só sai da IA com fonte citada; conversa geral pode
       // responder sem citar, e fonte citada é anexada para conferência.
-      if(txt&&(!dynamic||cited.length)){
+      if(txt&&cited.length){
         usage=result.usage;
-        reply=txt+(cited.length?"\n\nFontes da base:\n"+sources:"");
+        const citedEntries=usableEntries.filter(e=>cited.includes(String(e.id)));
+        reply=txt+"\n\nFontes da base:\n"+(citedEntries.length?citedEntries:usableEntries.slice(0,3)).map((e,i)=>`${i+1}. ${sourceLine(e)}`).join("\n");
       }
     }
   }else if(dynamic){
@@ -154,7 +178,7 @@ async function generalKnowledgeReply(env, store, text){
   }
   if(store.mode==="supabase")
     await store.addGeneralMessage("assistant",reply,entries.map(e=>e.id),{ai_usage:usage,mode});
-  return {reply,entries,usage,mode};
+  return {reply,entries:mode==="dynamic-guard"?[]:entries,usage,mode};
 }
 function makeStore(env, req){
   if(env.SUPABASE_URL || env.SUPABASE_PUBLISHABLE_KEY){
