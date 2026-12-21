@@ -60,6 +60,14 @@ test("script da tela compila (regressão: regex de PDF quebrava todos os botões
   assert.match(script,/function setGeneralHeader\(\)\{\$\("title"\)\.textContent="Assistente geral";\$\("contextSeal"\)\.textContent="";\$\("contextSeal"\)\.style\.display="none"/);
   assert.match(script,/showContextSeal\("Cliente: "\+\(c\.data\.nome/);
   for(const marker of ["Ligar para o Michelangelo","voiceCall","SpeechRecognition","speechSynthesis","Ouvindo","Microfone negado","Mensagem para Michelangelo","triagePanel","emptyChat","suggestions","fileChip","SpeechRecognition","copyMessage","revealReply","Base de conhecimento","CLIENTES RECENTES","needsContextConfirmation","confirmContext","É pergunta geral","É de um cliente","contextSeal"]) assert.match(HTML,new RegExp(marker));
+  // Regressão: conversa abre no fim (Assistente geral e cliente), sem barra no topo
+  assert.match(script,/function scrollChatToBottom\(\)\{const w=\$\("chatWrap"\);if\(!w\)return;const go=\(\)=>\{w\.scrollTop=w\.scrollHeight;\};go\(\);requestAnimationFrame/);
+  assert.doesNotMatch(script,/\$\("chat"\)\.scrollTop/);
+  assert.doesNotMatch(script,/scrollTop=1e9/);
+  assert.ok(script.includes('scrollChatToBottom();$("text").focus({preventScroll:true});'));
+  assert.match(script,/window\.openClient=async id=>[\s\S]*?renderTriagem\(\);renderList\(\);scrollChatToBottom\(\);/);
+  assert.ok((script.match(/scrollChatToBottom\(\);/g)||[]).length>=8);
+  assert.match(HTML,/#composer\{[^}]*flex:0 0 auto\}/);
 });
 
 test("sem binding DB: erro claro com instruções, sem fingir que salvou",async()=>{
