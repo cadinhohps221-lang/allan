@@ -165,15 +165,15 @@ async function generalKnowledgeReply(env, store, text){
     mode="dynamic-guard";
     reply=dynamicGuardReply();
   }else if(entries.length){
-    const usableEntries=dynamic?dynamicEntries:entries.slice(0,5);
+    const usableEntries=dynamic?dynamicEntries:entries.slice(0,3);
     mode="knowledge";
     const sourceLine=e=>`${e.bank?e.bank+" — ":""}${e.title} — Fonte: ${e.source_name||e.source_type||"base cadastrada"}${e.valid_until?" (válida até "+e.valid_until+")":""}`;
     const cleanExcerpt=e=>String(e.content||"")
       .split("\n").map(x=>x.replace(/^[-#*>\s]+/,"").trim())
       .filter(x=>x&&!/^(nota|fonte|versão|atualizado)/i.test(x))
       .slice(0,3).join(" ").replace(/\s+/g," ").slice(0,300);
-    reply="Pelo que está na base:\n"+usableEntries.slice(0,3).map((e,i)=>
-      `${i+1}. ${cleanExcerpt(e)}`).join("\n")+"\n\nFontes da base:\n"+usableEntries.slice(0,3).map((e,i)=>`${i+1}. ${sourceLine(e)}`).join("\n");
+    reply="Pelo que está na base:\n"+usableEntries.slice(0,2).map((e,i)=>
+      `${i+1}. ${cleanExcerpt(e)}`).join("\n")+"\n\nFontes da base:\n"+usableEntries.slice(0,2).map((e,i)=>`${i+1}. ${sourceLine(e)}`).join("\n");
     const result=await runAi(env,{important:true,maxTokens:650,temperature:0.1,messages:[
       {role:"system",content:PERSONALITY+memoryBlock+" Você é o Analista de Processos em chat geral, sem nenhum dado de cliente. Responda em pt-BR, em linguagem clara e direta, no máximo 8 linhas, sem copiar trechos crus da base e sem despejar texto irrelevante. Use o histórico só para manter o contexto da conversa; nunca cite nome/dado de cliente que apareça no histórico numa pergunta geral/procedimento. Responda somente JSON válido {\"resposta\":\"...\",\"fontes\":[\"id\"]}. Para regra dinâmica/factual de banco, taxa, parcela, CET, FGTS, MCMV, prazo, elegibilidade, aprovação ou peculiaridade bancária, use só os trechos fornecidos e cite no campo fontes os IDs exatos fornecidos (copie o id inteiro); se não estiver no trecho, diga: não localizado nas fontes atuais; a confirmar. Para saudação, organização do trabalho, uso da ferramenta ou ajuda genérica, converse normalmente e não force a base. Não invente dado nem regra. Liste em números quando listar."},
       ...historyMessages,
@@ -190,7 +190,8 @@ async function generalKnowledgeReply(env, store, text){
       if(txt&&(cited.length||!dynamic)){
         usage=result.usage;
         const citedEntries=usableEntries.filter(e=>cited.includes(String(e.id)));
-        const shown=(citedEntries.length?citedEntries:usableEntries.slice(0,2)).slice(0,3);
+        let shown=(citedEntries.length?citedEntries:usableEntries.slice(0,1)).slice(0,2);
+        if(shown.length===2&&(shown[1].score??99)<(shown[0].score??99)*0.6) shown=shown.slice(0,1);
         reply=txt+"\n\nFontes da base:\n"+shown.map((e,i)=>`${i+1}. ${sourceLine(e)}`).join("\n");
       }
     }
@@ -226,7 +227,7 @@ async function requireStore(env,req){
   else await ensureSchema(env);
   return store;
 }
-export default {
+const worker = {
   async fetch(req, env){
     const url=new URL(req.url);
     try{
@@ -256,6 +257,14 @@ export default {
       if(url.pathname==="/api/general-message"&&req.method==="POST"){
         const body=await req.json(); const text=String(body.text||"").slice(0,20000);
         if(!text.trim()) return json({error:"mensagem vazia"},400);
+        // Mesmo no Assistente geral: histórico de cliente/processo colado
+        // vai para o fluxo de cliente (correlaciona/cria, abre triagem),
+        // nunca responde como pergunta geral citando a base.
+        const decision=classifyContext({text,fields:extract(text),hasFiles:Array.isArray(body.files)&&body.files.length>0});
+        if(decision.context==="client"){
+          return worker.fetch(new Request(new URL("/api/message",req.url),{
+            method:"POST",headers:req.headers,body:JSON.stringify(body)}),env);
+        }
         const {reply,entries,usage,mode}=await generalKnowledgeReply(env,store,text);
         return json({reply,mode,knowledge:entries.map(e=>({id:e.id,bank:e.bank,title:e.title,source:e.source_name||e.source_type||null})),aiUsage:usage});
       }
@@ -516,7 +525,7 @@ export default {
         }
         reply=await aiReply(env,{question:text,deterministic:reply,data:target.data,history,clients,intent,operator:operatorName||body.operator||""});
         await store.insertMessage(target.id,"assistant",reply,"");
-        return json({clientId:target.id,reply});
+        return json({clientId:target.id,context:"client",contextLabel:"Cliente: "+(target.data.nome||"Sem nome"),reply});
       }
       return json({error:"rota não encontrada"},404);
     }catch(e){
@@ -527,3 +536,4 @@ export default {
     }
   }
 };
+export default worker;

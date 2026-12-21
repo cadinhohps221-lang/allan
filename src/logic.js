@@ -78,7 +78,7 @@ export function extract(textRaw){
   else { m=n.match(/nascimento[:\s]+([a-z ]+?)\s+de\s+(janeiro|fevereiro|marco|abril|maio|junho|julho|agosto|setembro|outubro|novembro|dezembro)\s+de\s+([a-z ]+?)(?:,|$)/);
     if(m){ const d=wordsToNumber(m[1]), y=wordsToNumber(m[3]); if(d&&y) out.nascimento=`${y}-${String(MONTHS[m[2]]).padStart(2,"0")}-${String(d).padStart(2,"0")}`; } }
   // nome
-  m=text.match(/(?:cliente|complemento do|complemento da|nome)[:\s]+([A-ZÁÉÍÓÚÂÊÔÃÕÇ][\wÁÉÍÓÚÂÊÔÃÕÇáéíóúâêôãõç]+(?:\s+(?:de|da|do|das|dos|[A-ZÁÉÍÓÚÂÊÔÃÕÇ][\wÁÉÍÓÚÂÊÔÃÕÇáéíóúâêôãõç]+)){1,5})/i);
+  m=text.match(/(?:cliente|complemento do|complemento da|nome|primeiro proponente|proponente|comprador|compradora)[:\s]+([A-ZÁÉÍÓÚÂÊÔÃÕÇ][\wÁÉÍÓÚÂÊÔÃÕÇáéíóúâêôãõç]+(?:\s+(?:de|da|do|das|dos|[A-ZÁÉÍÓÚÂÊÔÃÕÇ][\wÁÉÍÓÚÂÊÔÃÕÇáéíóúâêôãõç]+)){1,5})/i);
   if(m) out.nome=m[1].replace(/\s+(cpf|telefone|nascimento)$/i,"").trim();
   if(/whatsapp/.test(n)&&/chegou|origem/.test(n)) out.origem="WhatsApp";
   if(/instagram/.test(n)) out.origem="Instagram";
@@ -463,6 +463,13 @@ export function classifyContext({text="",fields={},hasFiles=false,currentClientN
   if(contextChoice==="general") return {context:"general",reason:"operador confirmou pergunta geral"};
   if(contextChoice==="client") return {context:"client",reason:"operador confirmou que é de cliente"};
   if(hasFiles) return {context:"client",reason:"documento/arquivo é intake de cliente"};
+  // Histórico/transcrição longa de processo colada (mesmo no Assistente
+  // geral) é cliente: nome/identificadores + banco/imóvel/matrícula/laudo/
+  // conformidade. Nunca vira pergunta geral com citação de base.
+  const processSignals=(n.match(/matricula|laudo|conformidade|siopi|sicaq|sictd|proposta|contrato|vendedor|imovel|caixa|banco|pendencia|exigencia|engenharia|avaliacao|despachante|cartorio|assinatura/g)||[]).length;
+  if(String(text||"").length>500&&processSignals>=4&&
+     (fields.nome||fields.cpf||fields.telefone||fields.email||/proposta\s*(n|numero|#)?\s*\d|matricula\s*(n|numero|#)?\s*\d/.test(n)))
+    return {context:"client",reason:"histórico longo de processo/cliente colado"};
   if(currentClientName&&!isGenericClientName(currentClientName))
     return {context:"client",reason:"conversa aberta de cliente identificado"};
   const strongIdEarly=!!(fields.cpf||fields.email||fields.telefone);

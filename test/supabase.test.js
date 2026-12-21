@@ -17,6 +17,10 @@ function fakeSupabase({knowledgeRows=null}={}) {
       { status, headers: { "content-type": "application/json" } });
     if (url.includes("/rest/v1/operators?")) return json([operator, operatorAllan]);
     if (url.includes("/rest/v1/clients?") && (!opts.method || opts.method === "GET")) return json([client]);
+    if (url.endsWith("/rest/v1/clients") && opts.method === "POST") {
+      const body = JSON.parse(opts.body);
+      return json([{ id: "client-new", legacy_id: 99, ...body }]);
+    }
     if (url.includes("/rest/v1/clients?") && opts.method === "PATCH") {
       const body = JSON.parse(opts.body);
       return json([{ ...client, triage_data: body.triage_data, progress: body.progress }]);
@@ -319,4 +323,29 @@ test("Michelangelo: nome/memória sem citar base, lembra e esquece", async () =>
   j = await r.json();
   assert.equal(j.mode, "memory");
   assert.match(j.reply, /esqueci/);
+});
+
+test("histórico longo de processo colado no Assistente geral vira cliente, sem citar base", async () => {
+  const { env, calls } = fakeSupabase({ knowledgeRows: [] });
+  env.AI = { run: async () => ({ response: "Leitura curta do analista." }) };
+  const transcript = [
+    "Histórico do processo para organizar:",
+    "Cliente: Cliente Fictício Transcrição, CPF 33333333333, telefone (81) 93333-3333, e-mail ficticio.transcricao@exemplo.com.",
+    "Banco pretendido: Caixa. Proposta em análise no SIOPI, laudo de engenharia emitido e aguardando conformidade.",
+    "Imóvel em Recife/PE, matrícula localizada, vendedor identificado, contrato em preparação.",
+    "Pendência atual: exigência de documento complementar do vendedor e conferência da assinatura.",
+    "O processo passou por simulação, análise de renda, avaliação do imóvel e retorno da engenharia.",
+    "Próxima etapa registrada no histórico: juntar o documento pendente, revisar a conformidade e acompanhar o retorno do banco.",
+    "Também consta no histórico que a pasta foi organizada com comprador, vendedor e imóvel, sem duplicidade.",
+  ].join("\n");
+  assert.ok(transcript.length > 500);
+  const r = await worker.fetch(req("/api/general-message", { text: transcript }), env);
+  const j = await r.json();
+  assert.equal(r.status, 200, JSON.stringify(j));
+  assert.equal(j.context, "client");
+  assert.ok(j.clientId);
+  assert.match(j.reply, /Cliente Fictício Transcrição/);
+  assert.doesNotMatch(j.reply, /Fontes da base|\[id=/);
+  assert.ok(calls.some(c => c.url.endsWith("/rest/v1/clients") && c.opts.method === "POST"));
+  assert.ok(!calls.some(c => c.url.includes("/rest/v1/knowledge_entries?")));
 });
