@@ -51,7 +51,15 @@ test("script da tela compila (regressão: regex de PDF quebrava todos os botões
   assert.match(script,/oninput='fieldEdit\(this\)'/); assert.match(script,/onblur='fieldBlur\(\)'/);
   assert.match(script,/Salvo automaticamente/); assert.match(script,/badge ok/);
   assert.match(script,/doneBanner/); assert.match(script,/fichaPreview/); assert.match(script,/whatsPreview/); assert.match(script,/execCommand/); assert.match(HTML,/\.badge\.ok\{background:#2e7d32\}/);
-  for(const marker of ["triagePanel","emptyChat","suggestions","fileChip","SpeechRecognition","copyMessage","revealReply","Base de conhecimento","CLIENTES RECENTES","Chat geral — sem cliente","needsContextConfirmation","confirmContext","É pergunta geral","É de um cliente","contextSeal"]) assert.match(HTML,new RegExp(marker));
+  // Abertura/reload sempre no Assistente geral, título único no topo
+  assert.match(HTML,/<span id="contextSeal" style="display:none"><\/span><strong id="title">Assistente geral<\/strong>/);
+  assert.doesNotMatch(HTML,/Chat geral — sem cliente/);
+  assert.match(script,/generalMode=true/);
+  assert.match(script,/await loadClients\(\);\s*await openGeneral\(\);/);
+  assert.match(script,/async function openGeneral\(\)\{\s*generalMode=true;current=null;setGeneralHeader\(\);/);
+  assert.match(script,/function setGeneralHeader\(\)\{\$\("title"\)\.textContent="Assistente geral";\$\("contextSeal"\)\.textContent="";\$\("contextSeal"\)\.style\.display="none"/);
+  assert.match(script,/showContextSeal\("Cliente: "\+\(c\.data\.nome/);
+  for(const marker of ["triagePanel","emptyChat","suggestions","fileChip","SpeechRecognition","copyMessage","revealReply","Base de conhecimento","CLIENTES RECENTES","needsContextConfirmation","confirmContext","É pergunta geral","É de um cliente","contextSeal"]) assert.match(HTML,new RegExp(marker));
 });
 
 test("sem binding DB: erro claro com instruções, sem fingir que salvou",async()=>{
@@ -376,7 +384,7 @@ test("dúvida de contexto: pergunta ao operador antes de salvar em cliente",asyn
   // Operador confirma que é geral: responde pela base, sem salvar em cliente.
   j=await send({text:"renda CLT de R$ 7000",contextChoice:"general"});
   assert.equal(j.clientId,null); assert.equal(j.context,"general");
-  assert.equal(j.contextLabel,"Chat geral — sem cliente");
+  assert.equal(j.contextLabel,"Assistente geral");
   assert.equal(await count(),1);
   assert.equal(env.DB._tables.messages.length,0);
 

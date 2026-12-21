@@ -311,7 +311,7 @@ export default {
         }
         if(!files.length&&inNewChat&&intent!=="list"&&(contextDecision.context==="general"||body.contextChoice==="general")&&!(pendingNameEarly&&answerEarly)){
           const {reply,entries,usage,mode}=await generalKnowledgeReply(env,store,text);
-          return json({clientId:null,general:true,context:"general",contextLabel:"Chat geral — sem cliente",mode,
+          return json({clientId:null,general:true,context:"general",contextLabel:"Assistente geral",mode,
             reply,
             knowledge:entries.map(e=>({id:e.id,bank:e.bank,title:e.title,source:e.source_name||e.source_type||null})),aiUsage:usage});
         }
