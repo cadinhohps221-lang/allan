@@ -1,0 +1,14 @@
+Nome: Marina Exemplo da Silva
+CPF: nao localizado
+Origem: WhatsApp - indicacao de corretor
+Corretor: nao localizado
+Cidade do imovel: Recife/PE
+Valor do imovel: 500000
+Entrada informada: 150000 + FGTS a confirmar
+Renda informada: 11000 CLT
+Composicao de renda: somente primeira proponente, a confirmar
+Estado civil relatado: casada
+Prazo pretendido: 360 meses, a confirmar
+Banco/produto/modalidade/indexador: a confirmar
+Status: triagem inicial - aguardando documentos
+Observacao: TESTE FICTICIO - nao lancar em CRM real

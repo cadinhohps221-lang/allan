@@ -1,0 +1,17 @@
+DOCUMENTO FICTÍCIO DE TESTE - SEM VALIDADE
+
+Cliente: Juliana Teste Pereira
+CPF: 11111111111
+Nascimento: 15/03/1992
+Telefone: (81) 91111-1111
+E-mail: juliana.teste@exemplo.com
+Estado civil: Casada
+Renda: CLT de R$ 12000, só ela compõe renda
+Imóvel: Paulista/PE, R$ 450000
+Entrada: R$ 110000
+FGTS: R$ 60000
+Prazo pretendido: 420 meses
+Origem: Indicação de corretor, não é Quinto Andar
+Banco pretendido: Itaú
+
+Documento criado apenas para testar o anexo na Triagem Agilizar.
