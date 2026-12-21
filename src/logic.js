@@ -161,6 +161,9 @@ export function correlate(clients, fields, text){
     if(fields.cpf&&d.cpf&&fields.cpf===d.cpf){score+=100;why.push("CPF");}
     if(fields.email&&d.email&&norm(fields.email)===norm(d.email)){score+=80;why.push("e-mail");}
     if(fields.telefone&&d.telefone&&digits(fields.telefone)===digits(d.telefone)){score+=80;why.push("telefone");}
+    // Cliente em branco/genérico ("Sem nome", "do cliente" etc.) nunca casa
+    // por nome/texto/pergunta geral; só identificador forte acima vincula.
+    if(isGenericClientName(d.nome)) return {client:c,score,why};
     const name=norm(fields.nome||""); const dn=norm(d.nome||"");
     if(name&&dn&&name===dn){score+=70;why.push("nome completo");}
     else if(name&&dn){ const a=name.split(" "),b=dn.split(" ");
@@ -296,7 +299,7 @@ export function parseOnlyName(textRaw){
   const stop=new Set(["sim","nao","criar","crie","cria","confirmar","confirmo","cancelar","cancela",
     "whatsapp","instagram","corretor","banco","renda","imovel","entrada","fgts","prazo","telefone",
     "email","cpf","documento","documentos","pendencia","pendencias","status","resumo","ficha","mensagem",
-    "como","qual","quais","quem","onde","quando","porque","obrigado","obrigada","bom","boa","dia","tarde","noite"]);
+    "como","qual","quais","quem","onde","quando","porque","obrigado","obrigada","bom","boa","dia","tarde","noite","ola","oi","opa","alo"]);
   const particles=new Set(["de","da","do","das","dos","e"]);
   for(const w of words){
     if(!/^[A-Za-zÁÉÍÓÚÂÊÔÃÕÇáéíóúâêôãõç]+(?:[-'][A-Za-zÁÉÍÓÚÂÊÔÃÕÇáéíóúâêôãõç]+)?$/.test(w)) return "";
@@ -312,6 +315,66 @@ export function confirmationAnswer(textRaw){
   if(/^(nao|negativo|cancela|cancelar|nao cria|nao criar|nao quero|deixa|agora nao|melhor nao)$/.test(n)) return "no";
   return "";
 }
+
+export function isGenericClientName(name){
+  return ["","sem nome","cliente","do cliente","da cliente","novo cliente","cliente novo","sem cadastro"].includes(norm(name).trim());
+}
+export function isGreeting(text){
+  const n=norm(text).trim().replace(/[!?.\s]+$/,"").trim();
+  return /^(ola|oi|opa|alo|bom dia|boa tarde|boa noite|e ai|tudo bem|obrigado|obrigada|valeu)$/.test(n);
+}
+// Pergunta geral/de conhecimento no Novo chat NÃO é intake: não cria nem
+// correlaciona cliente e não altera triagem. Só vira cliente com nome+dado,
+// documento ou comando explícito de cadastrar/atualizar.
+export function isGeneralKnowledgeQuestion(text, fields={}){
+  const n=norm(text).trim();
+  if(!n) return false;
+  if(isGreeting(text)) return true;
+  if(/\b(cadastra|cadastrar|crie|criar|atualiza|atualizar|adiciona|adicionar|registra|registrar|inclui|incluir|salva|salvar|corrige|corrigir)\b.*\b(cliente|triagem|cadastro|pendencia)\b/.test(n)) return false;
+  if(/\b(cliente|complemento do|complemento da)\b/.test(n)&&fields.nome) return false;
+  const strong=["cpf","email","telefone","nascimento","renda","valorImovel","entrada","fgts","prazo","cidade","corretor","composicaoRenda","conjugeRenda"];
+  if(strong.some(k=>fields[k])) return false;
+  if(fields.nome&&Object.keys(fields).some(k=>k!=="nome"&&k!=="banco")) return false;
+  if(/ficha.*(crm|cb)|mensagem.*whatsapp|quais clientes|lista.*clientes|como esta|qual.*situacao|o que falta|quais.*pendencia/.test(n)) return false;
+  const questionForm=/\?\s*$/.test(String(text||"").trim())||
+    /^(como|qual|quais|quando|onde|quem|quanto|quantos|por ?que|pode|consigo|consegue|da pra|e possivel|precisa|tem como|me explica|explica|duvida|o que|em que|para que)\b/.test(n);
+  if(!questionForm) return false;
+  const topic=/fgts|banco|caixa|itau|inter|bradesco|santander|banco do brasil|\bbrb\b|taxa|parcela|cet\b|juros|financia|mcmv|minha casa|documento|documentacao|regra|aceita|aceitam|autonomo|mei|clt|renda|entrada|imovel|vendedor|matricula|prazo|idade|enquadramento|aprov|simula|quinto andar|corretor|certidao|ctps|comprovante/.test(n);
+  const interrogativeStart=/^(como|qual|quais|quando|onde|quem|quanto|quantos|por ?que|o que|em que|para que)\b/.test(n);
+  return topic||interrogativeStart;
+}
+
+// Regra central de contexto do Allan: distinguir conversa SOBRE CLIENTE de
+// IA FALANDO COM O OPERADOR. Em dúvida, NÃO salva em cliente: pergunta antes.
+export function classifyContext({text="",fields={},hasFiles=false,currentClientName="",contextChoice=""}={}){
+  const n=norm(text).trim();
+  if(contextChoice==="general") return {context:"general",reason:"operador confirmou pergunta geral"};
+  if(contextChoice==="client") return {context:"client",reason:"operador confirmou que é de cliente"};
+  if(hasFiles) return {context:"client",reason:"documento/arquivo é intake de cliente"};
+  if(currentClientName&&!isGenericClientName(currentClientName))
+    return {context:"client",reason:"conversa aberta de cliente identificado"};
+  if(isGreeting(text)) return {context:"general",reason:"saudação ao operador"};
+  if(/(quais|lista|todos).*(clientes|pendencia)|quem.*pendencia/.test(n))
+    return {context:"general",reason:"consulta global do operador"};
+  if(/como esta|qual.*situacao|resumo|status|o que falta|quais.*pendencia|proximo passo|ficha.*(crm|cb)|prepara.*ficha|monta.*ficha|(mensagem|texto).*(whatsapp|cliente)|cobra.*(documento|pendencia)/.test(n))
+    return {context:"client",reason:"consulta/comando sobre cliente específico"};
+  const strongId=!!(fields.cpf||fields.email||fields.telefone);
+  const clientData=Object.keys(fields).filter(k=>k!=="nome");
+  if(fields.nome&&(strongId||clientData.length)) return {context:"client",reason:"nome acompanhado de dado de cliente"};
+  if(strongId) return {context:"client",reason:"identificador de cliente"};
+  if(parseOnlyName(text)) return {context:"client",reason:"só nome, com confirmação antes de criar"};
+  if(/\b(cadastra|cadastrar|crie|criar|atualiza|atualizar|adiciona|adicionar|registra|registrar|inclui|incluir)\b.*\b(cliente|triagem|cadastro)\b/.test(n))
+    return {context:"client",reason:"comando explícito de cliente"};
+  const ambiguousRef=/\b(ele|ela|dele|dela|nesse caso|neste caso|esse cliente|essa cliente|o cliente|a cliente|isso vale|e nesse|e neste)\b/.test(n);
+  const questionForm=/\?\s*$/.test(String(text||"").trim())||/^(como|qual|quais|quando|onde|quem|quanto|por ?que|pode|consigo|consegue|da pra|precisa|e possivel)\b/.test(n);
+  if(ambiguousRef&&(questionForm||clientData.length))
+    return {context:"doubt",reason:"referência ambígua sem cliente identificado"};
+  if(isGeneralKnowledgeQuestion(text,fields)) return {context:"general",reason:"pergunta geral/de conhecimento"};
+  if(clientData.length)
+    return {context:"doubt",reason:"dado solto sem nome/identificador de cliente"};
+  if(n) return {context:"doubt",reason:"sem sinal seguro de cliente nem de pergunta geral"};
+  return {context:"doubt",reason:"mensagem vazia"};
+}
 export function detectIntent(text, hasFiles=false){
   const n=norm(text);
   if(isDynamicQuestion(text)) return "dynamic";
@@ -325,9 +388,11 @@ export function detectIntent(text, hasFiles=false){
 // Regra dinâmica (taxa, parcela, FGTS, MCMV, aprovação...) nunca sai da
 // memória da IA: sem fonte vigente acessível nesta aplicação, é a confirmar.
 export function isDynamicQuestion(text){
-  const n=norm(text);
-  if(!/\?|qual|quanto|pode|consegue|da pra|vale/.test(n)) return false;
-  return /taxa|parcela|cet\b|juros|aprov|enquadramento|mcmv|minha casa|fgts.*(pode|usar|regra|vale)|pode usar.*fgts|financia.*(quanto|percentual)|percentual.*financ|prazo maximo|idade.*prazo/.test(n);
+  const n=norm(text).trim();
+  const questionForm=/\?\s*$/.test(String(text||"").trim())||
+    /^(como|qual|quais|quando|onde|quem|quanto|quantos|por ?que|pode|consigo|consegue|da pra|e possivel|precisa|tem como|me explica|explica|o que)\b/.test(n);
+  if(!questionForm) return false;
+  return /taxa|parcela|cet\b|juros|aprov|enquadramento|mcmv|minha casa|fgts|financia|percentual|prazo|idade|banco.*(aceita|aceitam|exige|pede)|qual banco|documento.*(precisa|necessario|exigido)|regra/.test(n);
 }
 export function dynamicAnswer(d){
   const banco=d?.banco?` para ${d.banco}`:"";

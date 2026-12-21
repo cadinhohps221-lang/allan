@@ -53,7 +53,7 @@ test("ficha CRM CB e mensagem WhatsApp em lista numerada, sem inventar",()=>{
 });
 
 import { detectIntent, isDynamicQuestion, dynamicAnswer, analystReply, clientsOverview,
-  divergences, nextQuestion, validateAiText, phaseOf } from "../src/logic.js";
+  divergences, nextQuestion, validateAiText, phaseOf, isGreeting, isGeneralKnowledgeQuestion, classifyContext } from "../src/logic.js";
 
 test("intenção: status, ficha, WhatsApp, lista e regra dinâmica",()=>{
   assert.equal(detectIntent("como está a Juliana?"),"status");
@@ -64,6 +64,21 @@ test("intenção: status, ficha, WhatsApp, lista e regra dinâmica",()=>{
   assert.equal(detectIntent("pode usar o FGTS nesse caso?"),"dynamic");
   assert.equal(detectIntent("prazo pretendido de 420 meses"),"info");
   assert.ok(isDynamicQuestion("ela vai ser aprovada no MCMV?"));
+  assert.ok(isDynamicQuestion("como usar o fgts"));
+  assert.equal(detectIntent("como usar o fgts"),"dynamic");
+  assert.ok(isGreeting("olá"));
+  for(const q of ["olá","como usar o fgts","qual banco aceita autônomo?","quais documentos precisa para financiar?"])
+    assert.ok(isGeneralKnowledgeQuestion(q,extract(q)),q);
+  assert.equal(isGeneralKnowledgeQuestion("Cliente Ana Silva Teste, telefone (81) 93333-3333, pode usar o FGTS?",
+    extract("Cliente Ana Silva Teste, telefone (81) 93333-3333, pode usar o FGTS?")),false);
+  assert.equal(isGeneralKnowledgeQuestion("saldo de FGTS R$ 60000",extract("saldo de FGTS R$ 60000")),false);
+  assert.equal(classifyContext({text:"olá",fields:{}}).context,"general");
+  assert.equal(classifyContext({text:"como usar o fgts",fields:extract("como usar o fgts")}).context,"general");
+  assert.equal(classifyContext({text:"Cliente Ana Silva Teste, telefone (81) 93333-3333",
+    fields:extract("Cliente Ana Silva Teste, telefone (81) 93333-3333")}).context,"client");
+  assert.equal(classifyContext({text:"renda CLT de R$ 7000",fields:extract("renda CLT de R$ 7000")}).context,"doubt");
+  assert.equal(classifyContext({text:"e ele pode usar o FGTS?",fields:{}}).context,"doubt");
+  assert.equal(classifyContext({text:"como está a Juliana?",fields:{}}).context,"client");
   assert.match(dynamicAnswer({banco:"Itaú"}),/não localizado nas fontes atuais/);
   assert.match(dynamicAnswer({banco:"Itaú"}),/Help Card atual/);
 });

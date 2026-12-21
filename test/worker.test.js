@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import worker from "../src/index.js";
 import { HTML } from "../src/ui.js";
+import { emptyClient } from "../src/logic.js";
 
 // D1 simulado em memória, começando SEM tabelas (reproduz o deploy real).
 function fakeDB(){
@@ -50,7 +51,7 @@ test("script da tela compila (regressão: regex de PDF quebrava todos os botões
   assert.match(script,/oninput='fieldEdit\(this\)'/); assert.match(script,/onblur='fieldBlur\(\)'/);
   assert.match(script,/Salvo automaticamente/); assert.match(script,/badge ok/);
   assert.match(script,/doneBanner/); assert.match(script,/fichaPreview/); assert.match(script,/whatsPreview/); assert.match(script,/execCommand/); assert.match(HTML,/\.badge\.ok\{background:#2e7d32\}/);
-  for(const marker of ["triagePanel","emptyChat","suggestions","fileChip","SpeechRecognition","copyMessage","revealReply","Base de conhecimento","CLIENTES RECENTES","Chat geral — sem cliente"]) assert.match(HTML,new RegExp(marker));
+  for(const marker of ["triagePanel","emptyChat","suggestions","fileChip","SpeechRecognition","copyMessage","revealReply","Base de conhecimento","CLIENTES RECENTES","Chat geral — sem cliente","needsContextConfirmation","confirmContext","É pergunta geral","É de um cliente","contextSeal"]) assert.match(HTML,new RegExp(marker));
 });
 
 test("sem binding DB: erro claro com instruções, sem fingir que salvou",async()=>{
@@ -188,7 +189,8 @@ test("inteligência: pergunta livre, status, dinâmico sem fonte, ficha/WhatsApp
   let aiCalled=false;
   env.AI={run:async()=>{aiCalled=true;return {response:"Taxa de 9,99% e aprovação garantida."};}};
   j=await send({text:"qual a taxa e a parcela da Juliana? pode usar o FGTS?"});
-  assert.match(j.reply,/não localizado nas fontes atuais/);
+  assert.equal(j.clientId,null); // pergunta geral no Novo chat não correlaciona
+  assert.match(j.reply,/não localizado nas fontes atuais/i);
   assert.doesNotMatch(j.reply,/9,99|garantida/);
   assert.equal(aiCalled,false); // regra dinâmica nem chama a IA
 
@@ -273,4 +275,109 @@ test("só nome: pergunta antes de criar; confirma cria/abre; nega não cria; exi
   assert.ok(j.clientId);
   assert.equal(j.needsCreateConfirmation,undefined);
   assert.ok((await names()).includes("Ana Silva Teste"));
+});
+
+
+test("Novo chat: saudação/pergunta geral não cria nem correlaciona cliente em branco",async()=>{
+  const env={DB:fakeDB()};
+  const send=async(body)=>{const r=await worker.fetch(req("/api/message",
+    {operator:"Operador 1",sessionId:"geral-sessao",files:[],...body}),env);
+    assert.equal(r.status,200); return r.json();};
+  const clients=async()=>{const r=await worker.fetch(req("/api/clients"),env);
+    return (await r.json()).clients;};
+
+  // Cliente em branco/genérico pré-existente, como o "Sem nome" real.
+  env.DB._tables.clients=[]; env.DB._tables.messages=[]; env.DB._tables.clients.push({id:99,data:JSON.stringify(emptyClient())});
+  assert.equal((await clients()).length,1);
+
+  let j=await send({text:"olá"});
+  assert.equal(j.clientId,null); assert.equal(j.general,true);
+  assert.match(j.reply,/Olá!/);
+  assert.doesNotMatch(j.reply,/Pendências|Situação atual/);
+  assert.equal((await clients()).length,1);
+  assert.equal(env.DB._tables.messages.length,0);
+
+  // Bug real: "como usar o fgts" caiu no cliente em branco com 22 pendências.
+  j=await send({text:"como usar o fgts"});
+  assert.equal(j.clientId,null); assert.equal(j.general,true);
+  assert.match(j.reply,/não localizado nas fontes atuais/i);
+  assert.match(j.reply,/aplique isso a algum cliente/);
+  assert.doesNotMatch(j.reply,/Pendências \(22\)|Situação atual/);
+  assert.equal((await clients()).length,1);
+  assert.equal(env.DB._tables.messages.length,0);
+
+  j=await send({text:"qual banco aceita autônomo?"});
+  assert.equal(j.clientId,null); assert.equal(j.general,true);
+  assert.match(j.reply,/não localizado nas fontes atuais/i);
+  assert.equal((await clients()).length,1);
+  assert.equal(env.DB._tables.messages.length,0);
+
+  // Nome+dado continua intake e cria/correlaciona normalmente.
+  j=await send({text:"Cliente Ana Silva Teste, telefone (81) 93333-3333, renda CLT de R$ 7000, só ela compõe renda."});
+  assert.ok(j.clientId); assert.notEqual(j.clientId,99);
+  const anaId=j.clientId;
+  assert.equal((await clients()).length,2);
+
+  // Pergunta geral depois do intake não altera a triagem da Ana.
+  const before=(await clients()).find(c=>c.id===anaId);
+  const msgBefore=env.DB._tables.messages.length;
+  j=await send({text:"como usar o fgts"});
+  assert.equal(j.clientId,null);
+  const after=(await clients()).find(c=>c.id===anaId);
+  assert.deepEqual(after.data,before.data);
+  assert.equal(after.pendencias,before.pendencias);
+  assert.equal(env.DB._tables.messages.length,msgBefore);
+
+  // Só nome continua perguntando antes de criar.
+  j=await send({text:"Bruno Novo Teste"});
+  assert.equal(j.needsCreateConfirmation,true);
+  assert.equal(j.reply,"Deseja criar um novo cliente?");
+  assert.equal((await clients()).length,2);
+  j=await send({text:"não"});
+  assert.equal(j.clientId,null);
+  assert.equal((await clients()).length,2);
+
+  // Documento continua correlacionando com cliente existente, sem duplicar.
+  j=await send({text:"",files:[{name:"04-comprovantes-renda.pdf",mime:"application/pdf",size:900,
+    text:"Comprovante de renda Ana Silva Teste telefone 81933333333 renda CLT de R$ 7000"}]});
+  assert.equal(j.clientId,anaId);
+  assert.match(j.reply,/pendência baixada/);
+  assert.equal((await clients()).length,2);
+});
+
+
+test("dúvida de contexto: pergunta ao operador antes de salvar em cliente",async()=>{
+  const env={DB:fakeDB()};
+  env.DB._tables.clients=[]; env.DB._tables.messages=[];
+  env.DB._tables.clients.push({id:99,data:JSON.stringify(emptyClient())});
+  const send=async(body)=>{const r=await worker.fetch(req("/api/message",
+    {operator:"Operador 1",sessionId:"duvida-sessao",files:[],...body}),env);
+    assert.equal(r.status,200); return r.json();};
+  const count=async()=>{const r=await worker.fetch(req("/api/clients"),env);
+    return (await r.json()).clients.length;};
+
+  let j=await send({text:"renda CLT de R$ 7000"});
+  assert.equal(j.clientId,null);
+  assert.equal(j.context,"doubt");
+  assert.equal(j.contextLabel,"Dúvida de contexto — nada salvo");
+  assert.equal(j.needsContextConfirmation,true);
+  assert.match(j.reply,/cliente específico ou é uma pergunta geral/);
+  assert.match(j.reply,/Não salvei em cliente nenhum/);
+  assert.equal(await count(),1);
+  assert.equal(env.DB._tables.messages.length,0);
+
+  // Operador confirma que é geral: responde pela base, sem salvar em cliente.
+  j=await send({text:"renda CLT de R$ 7000",contextChoice:"general"});
+  assert.equal(j.clientId,null); assert.equal(j.context,"general");
+  assert.equal(j.contextLabel,"Chat geral — sem cliente");
+  assert.equal(await count(),1);
+  assert.equal(env.DB._tables.messages.length,0);
+
+  // Operador confirma que é de cliente, mas sem identificação: pede qual, não salva.
+  j=await send({text:"renda CLT de R$ 7000",contextChoice:"client"});
+  assert.equal(j.clientId,null); assert.equal(j.context,"client");
+  assert.equal(j.needsClientIdentification,true);
+  assert.match(j.reply,/Qual cliente\?/);
+  assert.equal(await count(),1);
+  assert.equal(env.DB._tables.messages.length,0);
 });
