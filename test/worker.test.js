@@ -65,7 +65,7 @@ test("script da tela compila (regressão: regex de PDF quebrava todos os botões
   assert.doesNotMatch(script,/\$\("chat"\)\.scrollTop/);
   assert.doesNotMatch(script,/scrollTop=1e9/);
   assert.ok(script.includes('scrollChatToBottom();$("text").focus({preventScroll:true});'));
-  assert.match(script,/window\.openClient=async id=>[\s\S]*?renderTriagem\(\);renderList\(\);scrollChatToBottom\(\);/);
+  assert.match(script,/window\.openClient=async id=>[\s\S]*?renderTriagem\(\);renderList\(\);clearProcessing\(\);scrollChatToBottom\(\);/);
   assert.ok((script.match(/scrollChatToBottom\(\);/g)||[]).length>=8);
   assert.match(HTML,/#composer\{[^}]*flex:0 0 auto\}/);
   // Regressão: voz não duplica (um turno, mic fechado ao falar, uma fala/resposta)
@@ -87,6 +87,15 @@ test("script da tela compila (regressão: regex de PDF quebrava todos os botões
   assert.match(script,/u\.rate=0\.98;u\.pitch=0\.95/);
   assert.match(script,/setTimeout\(speakNext,130\)/);
   assert.match(script,/split\("Fontes da base:"\)/);
+  // Regressão Cadinho: "Processando..." não fica preso após resposta/erro/
+  // timeout, texto ou voz; abrir cliente não sai antes de limpar o status.
+  assert.match(script,/function clearProcessing\(proc\)/);
+  assert.match(script,/finally\{\s*clearProcessing\(proc\);scrollChatToBottom\(\);/);
+  assert.match(script,/AbortController[\s\S]*?setTimeout\(\(\)=>ctl\.abort\(\),90000\)/);
+  assert.match(script,/AbortError[\s\S]*?timeout/);
+  assert.doesNotMatch(script,/await openClient\(current\);return;\}/);
+  assert.match(script,/j\.openTriage[\s\S]*?triagePanel.*classList\.add\("open"\)/);
+  assert.match(script,/voiceTurn[\s\S]*?Processando\.\.\. pode digitar[\s\S]*?clearProcessing\(\);scrollChatToBottom\(\);[\s\S]*?voiceSpeak/);
 });
 
 test("sem binding DB: erro claro com instruções, sem fingir que salvou",async()=>{
@@ -225,6 +234,24 @@ test("inteligência: pergunta livre, status, dinâmico sem fonte, ficha/WhatsApp
   assert.match(j.reply,/^Situação atual dos clientes:/);
   assert.match(j.reply,/Juliana Teste Pereira/);
   assert.match(j.reply,/Marina Exemplo da Silva/);
+
+  // Navegação a partir do Assistente geral: entra na Juliana sem duplicar,
+  // sem pendências de todos, abrindo conversa/triagem; já nela, só confirma.
+  let rNav=await worker.fetch(req("/api/general-message",{operator:"Cadinho",files:[],
+    text:"Michelangelo, entra na parte da cliente Juliana Teste Pereira"}),env);
+  assert.equal(rNav.status,200); j=await rNav.json();
+  assert.equal(j.clientId,julianaId); assert.equal(j.navigation,true);
+  assert.equal(j.openTriage,true); assert.equal(j.alreadyThere,false);
+  assert.match(j.reply,/Entrei na conversa de Juliana Teste Pereira/);
+  assert.doesNotMatch(j.reply,/Marina|Situação atual dos clientes/);
+  j=await send({clientId:julianaId,text:"abre a conversa da Juliana"});
+  assert.equal(j.clientId,julianaId); assert.equal(j.alreadyThere,true);
+  assert.match(j.reply,/Já estamos na conversa de Juliana Teste Pereira/);
+  j=await send({text:"entra no cliente Nome Inexistente Teste"});
+  assert.equal(j.navigation,false); assert.match(j.reply,/Não criei ninguém/);
+  const navClients=(await (await worker.fetch(req("/api/clients"),env)).json()).clients;
+  assert.equal(navClients.filter(c=>c.data.nome==="Juliana Teste Pereira").length,1);
+  assert.equal(navClients.some(c=>/Inexistente/.test(c.data.nome||"")),false);
 
   // Regressão: taxa/FGTS dentro da conversa responde só o guard + próximo
   // passo, sem cartão completo da Juliana e sem alterar o cadastro.

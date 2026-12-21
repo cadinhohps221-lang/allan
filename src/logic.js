@@ -454,11 +454,18 @@ export function isGeneralKnowledgeQuestion(text, fields={}){
 
 // Regra central de contexto do Allan: distinguir conversa SOBRE CLIENTE de
 // IA FALANDO COM O OPERADOR. Em dúvida, NÃO salva em cliente: pergunta antes.
+export function isClientNavigationCommand(text){
+  const n=norm(text).trim();
+  if(!n||/pendencia|documento|ficha|whatsapp|taxa|fgts/.test(n)) return false;
+  return /\b(entra|entrar|abre|abrir|mostra|mostrar|vai|ir|leva|levar)\b[^.?!]{0,60}\b(cliente|conversa|parte|triagem)\b/.test(n)
+    || /\b(entra|entrar|abre|abrir|mostra|mostrar)\b\s+(na|no|a|o|para|pra)?\s*(da|do|de)?\s*[a-z]{3,}/.test(n);
+}
 export function classifyContext({text="",fields={},hasFiles=false,currentClientName="",contextChoice=""}={}){
   const n=norm(text).trim();
   if(contextChoice==="general") return {context:"general",reason:"operador confirmou pergunta geral"};
   if(contextChoice==="client") return {context:"client",reason:"operador confirmou que é de cliente"};
   if(hasFiles) return {context:"client",reason:"documento/arquivo é intake de cliente"};
+  if(isClientNavigationCommand(text)) return {context:"client",reason:"comando de entrar/abrir cliente existente"};
   // Histórico/transcrição longa de processo colada (mesmo no Assistente
   // geral) é cliente: nome/identificadores + banco/imóvel/matrícula/laudo/
   // conformidade. Nunca vira pergunta geral com citação de base.

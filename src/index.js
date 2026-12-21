@@ -1,6 +1,6 @@
 import { HTML } from "./ui.js";
 import { D1Store, SupabaseStore, HttpError } from "./store.js";
-import { emptyClient, extract, classifyDoc, pendencias, progress, correlate, ficha, whatsappMsg, norm, normalizeClientData, detectIntent, isExplicitAllClientsQuestion, dynamicAnswer, analystReply, clientsOverview, divergences, validateAiText, phaseOf, okItems, nextQuestion, parseOnlyName, confirmationAnswer, isGreeting, isGeneralKnowledgeQuestion, isGenericClientName, classifyContext, isConversationalGeneral, isDynamicQuestion, needsKnowledge, parseMemoryCommand, generalFallbackReply, dynamicGuardReply, validateGeneralAiText } from "./logic.js";
+import { emptyClient, extract, classifyDoc, pendencias, progress, correlate, ficha, whatsappMsg, norm, normalizeClientData, detectIntent, isExplicitAllClientsQuestion, dynamicAnswer, analystReply, clientsOverview, divergences, validateAiText, phaseOf, okItems, nextQuestion, parseOnlyName, confirmationAnswer, isGreeting, isGeneralKnowledgeQuestion, isGenericClientName, classifyContext, isConversationalGeneral, isDynamicQuestion, needsKnowledge, parseMemoryCommand, generalFallbackReply, dynamicGuardReply, validateGeneralAiText, isClientNavigationCommand } from "./logic.js";
 
 const capFirst = s => s ? s[0].toUpperCase()+s.slice(1) : s;
 const json = (o, status=200) => new Response(JSON.stringify(o), {status, headers:{"content-type":"application/json; charset=utf-8"}});
@@ -348,6 +348,41 @@ const worker = {
         const answerEarly=!files.length?confirmationAnswer(text):"";
         const contextDecision=classifyContext({text,fields,hasFiles:files.length>0,
           currentClientName:currentClient?.data?.nome||"",contextChoice:body.contextChoice||""});
+        // Navegação explícita: entrar/abrir cliente existente abre conversa
+        // + triagem dele, sem duplicar, sem alterar cadastro e sem listar
+        // pendências de todos. Se já estiver nele, só confirma.
+        if(!files.length&&isClientNavigationCommand(text)){
+          const n=norm(text);
+          const named=clients.filter(c=>c.data.nome&&!isGenericClientName(c.data.nome));
+          let matches=named.filter(c=>n.includes(norm(c.data.nome)));
+          if(!matches.length&&fields.nome){
+            const corr=correlate(clients,{nome:fields.nome},text);
+            if(corr.status==="linked") matches=[corr.client];
+            else if(corr.status==="doubt") matches=corr.candidates.map(c=>c.client);
+          }
+          if(!matches.length){
+            const firsts=named.filter(c=>new RegExp("\\b"+norm(c.data.nome).split(" ")[0]+"\\b").test(n));
+            matches=firsts;
+          }
+          if(matches.length!==1){
+            const reply=matches.length>1
+              ?"Achei mais de um cliente com esse nome: "+matches.map(c=>c.data.nome).join(", ")+". Me diga o nome completo que eu entro sem misturar."
+              :"Não encontrei um cliente existente com esse nome. Não criei ninguém; me diga o nome completo ou jogue um documento/informação dele.";
+            if(currentClient&&!isGenericClientName(currentClient.data.nome)){
+              await store.recordExchange(currentClient.id,operatorName||body.operator,text,reply);
+              return json({clientId:currentClient.id,context:"client",contextLabel:"Cliente: "+currentClient.data.nome,navigation:false,reply});
+            }
+            return json({clientId:null,general:true,context:"general",contextLabel:"Assistente geral",navigation:false,reply});
+          }
+          const target=matches[0];
+          const already=!!currentClient&&String(currentClient.id)===String(target.id);
+          const pend=target.pendencias??pendencias(target.data).length;
+          const reply=already
+            ?`Já estamos na conversa de ${target.data.nome}, Cadinho. Triagem aberta do lado; ${pend?pend+" pendência(s) só dele(a)":"sem pendências ✓"}.`
+            :`Pronto, Cadinho. Entrei na conversa de ${target.data.nome} e abri a triagem dele(a); ${pend?pend+" pendência(s) só dele(a)":"sem pendências ✓"}.`;
+          await store.recordExchange(target.id,operatorName||body.operator,text,reply);
+          return json({clientId:target.id,context:"client",contextLabel:"Cliente: "+target.data.nome,navigation:true,openTriage:true,alreadyThere:already,reply});
+        }
         if(!files.length&&inNewChat&&contextDecision.context==="doubt"&&!body.contextChoice&&!(pendingNameEarly&&answerEarly)&&body.confirmClientId===undefined){
           return json({clientId:null,context:"doubt",contextLabel:"Dúvida de contexto — nada salvo",
             needsContextConfirmation:true,
