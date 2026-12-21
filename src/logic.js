@@ -726,7 +726,7 @@ export function shortSpokenReply(reply,requestText=""){
   if(pend&&Number(pend[1])>0&&!/pendência/i.test(text))
     text+=` São ${pend[1]} pendências, deixei a lista escrita na tela.`;
   const sentences=text.match(/[^.!?…]+[.!?…]+|[^.!?…]+$/g)||[text];
-  text=sentences.slice(0,2).join(" ").trim();
+  text=sentences.slice(0,2).map(x=>x.trim()).join(" ").trim();
   if(text.length>260) text=text.slice(0,257).trim()+"…";
   return text;
 }

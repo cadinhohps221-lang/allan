@@ -394,7 +394,7 @@ const worker = {
             const reply="De qual cliente? Me diga o nome completo que eu entro sem misturar.";
             return json({clientId:null,context:"general",contextLabel:"Assistente geral",reply,spokenReply:reply});
           }
-          const quem=operatorName||body.operator||"Cadinho";
+          const quem=store.requestedOperator||body.operator||operatorName||"Cadinho";
           let reply;
           if(updateCmd?.missingField){
             reply=`Entrei na conversa de ${target.data.nome}. Qual campo você quer atualizar?`;
