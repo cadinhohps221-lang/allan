@@ -337,7 +337,38 @@ export function isConversationalGeneral(text){
   if(/\b(me ajuda|me ajude|ajuda a|ajude a|quero ajuda|preciso de ajuda)\b.*\b(organizar|montar|escrever|criar|preparar|revisar|resumir|priorizar)\b/.test(n)) return true;
   if(/\b(monta|monte|cria|crie|escreve|escreva|prepara|prepare|organiza|organize)\b.*\b(texto|mensagem generica|checklist generico|roteiro|lista de tarefas|plano de trabalho)\b/.test(n)) return true;
   if(/^(obrigado|obrigada|valeu|perfeito|entendi|beleza|show)\b/.test(n)) return true;
+  // Nome, personalidade, memória e papo geral: conversa, nunca busca/cita base.
+  if(/\b(seu nome|teu nome|nome agora|se chama|chamar voce|personalidade|michelangelo)\b/.test(n)) return true;
+  if(/^(lembra|lembre|guarda|guarde|anota|anote|esquece|esqueca|apaga|apague|corrige|corrija)\b/.test(n)) return true;
+  if(/\b(minha preferencia|eu prefiro|prefiro que|gosto que|nao gosto)\b/.test(n)) return true;
   return false;
+}
+// Base só entra quando a pergunta pede regra/procedimento/fonte de verdade.
+// Papo, nome, memória, saudação e uso da ferramenta não buscam nem citam.
+export function needsKnowledge(text){
+  const n=norm(text).trim();
+  if(isConversationalGeneral(text)) return false;
+  if(isDynamicQuestion(text)) return true;
+  return /\b(regra|procedimento|fonte|fontes|precedencia|hierarquia|normativo|help card|pasta|documento|documentos|pendencia|pendencias|checklist|triagem|matricula|certidao|ctps|comprovante|formulario|siopi|sicaq|sictd|quinto andar|isolve|cb negocial|crm|cartorio|despachante|contrato|registro|liberacao|assinatura|conformidade|vendedor|comprador|imovel|renda|estado civil|uniao estavel|cnh|irpf|extrato|banco|caixa|itau|bradesco|santander|inter|brb)\b/.test(n);
+}
+// Memória duradoura do operador/empresa: comando explícito de lembrar,
+// corrigir ou esquecer. Não é fonte de regra bancária.
+export function parseMemoryCommand(text){
+  const raw=String(text||"").trim();
+  const n=norm(raw);
+  let m=raw.match(/seu nome (?:agora )?(?:é|eh|vai ser|será|sera)\s+([A-Za-zÁÉÍÓÚÂÊÔÃÕÇáéíóúâêôãõç]+)/i);
+  if(m) return {action:"save",key:"nome_assistente",scope:"company",
+    content:`O nome do assistente é ${m[1]}.`,name:m[1]};
+  m=raw.match(/^(?:lembra|lembre|guarda|guarde|anota|anote)(?:\s+disso)?\s*[:,-]?\s*(?:que\s+)?(.{3,})$/i);
+  if(m&&!/^(disso|isso)$/i.test(m[1].trim())){
+    const content=m[1].trim().replace(/[.!]+$/,"");
+    const slug=norm(content).replace(/[^a-z0-9]+/g,"_").slice(0,48);
+    return {action:"save",key:"memoria_"+slug,scope:"operator",content};
+  }
+  m=raw.match(/^(?:esquece|esqueca|apaga|apague)(?:\s+disso)?\s*[:,-]?\s*(?:que\s+)?(.{3,})$/i);
+  if(m) return {action:"forget",match:m[1].trim()};
+  if(/^esquece|^esqueca/.test(n)) return {action:"forget",match:""};
+  return null;
 }
 export function generalFallbackReply(text){
   const n=norm(text).trim();

@@ -8,6 +8,7 @@ const operator = { id: "op-1", name: "Cadinho", email: "cadinho@exemplo.com", ro
 const operatorAllan = { id: "op-2", name: "Allan", email: "allan@exemplo.com", role: "consulta", active: true, permissions: [] };
 function fakeSupabase({knowledgeRows=null}={}) {
   const calls = [];
+  const memories = [];
   const client = { id: "client-1", legacy_id: 2, name: "Juliana Teste Pereira",
     triage_data: { ...emptyClient(), nome: "Juliana Teste Pereira" }, progress: 5, updated_at: "2026-12-21T00:00:00Z" };
   const fetch = async (url, opts = {}) => {
@@ -51,6 +52,18 @@ function fakeSupabase({knowledgeRows=null}={}) {
     if (url.includes("/rest/v1/general_messages?")) return json([]);
     if (url.endsWith("/rest/v1/general_messages") && opts.method === "POST") {
       return json([{ id: "g-" + calls.length, ...JSON.parse(opts.body) }]);
+    }
+    if (url.includes("/rest/v1/assistant_memories")) {
+      if (!opts.method || opts.method === "GET")
+        return json(memories.filter(m => m.active));
+      const body = JSON.parse(opts.body);
+      if (opts.method === "POST") { const row = { id: "mem-" + (memories.length + 1), ...body }; memories.push(row); return json([row]); }
+      if (opts.method === "PATCH") {
+        const id = decodeURIComponent(url.split("id=eq.")[1] || "");
+        const row = memories.find(m => m.id === id);
+        if (row) Object.assign(row, body);
+        return json(row ? [row] : []);
+      }
     }
     if (url.includes("/rest/v1/pending_client_creations")) return json([]);
     if (url.includes("/rest/v1/history")) return json([]);
@@ -271,4 +284,39 @@ test("base operacional não libera regra dinâmica e resposta objeto não vira [
   assert.doesNotMatch(j.reply, /\[object Object\]/);
   assert.equal(j.knowledge[0].source, "Índice Mestre");
   assert.doesNotMatch(j.reply, /Segundo a base de conhecimento:/);
+});
+
+test("Michelangelo: nome/memória sem citar base, lembra e esquece", async () => {
+  const { env, calls } = fakeSupabase({ knowledgeRows: [] });
+  env.AI = { run: async (model, opts) => model === "@cf/baai/bge-m3"
+    ? { data:[Array(1024).fill(0.01)] }
+    : { response: "Claro! Sou o Michelangelo e lembro do que você me pediu." } };
+  let r = await worker.fetch(req("/api/general-message", { text:"seu nome agora é Michelangelo" }), env);
+  let j = await r.json();
+  assert.equal(j.mode, "memory");
+  assert.match(j.reply, /Michelangelo! Gostei, Cadinho/);
+  assert.deepEqual(j.knowledge, []);
+  assert.doesNotMatch(j.reply, /Fontes da base/);
+  assert.ok(!calls.some(c => c.url.includes("/rest/v1/knowledge_entries?")));
+
+  r = await worker.fetch(req("/api/general-message", { text:"lembra que eu prefiro respostas curtas" }), env);
+  j = await r.json();
+  assert.equal(j.mode, "memory");
+  assert.match(j.reply, /Guardado, Cadinho/);
+
+  // Nova conversa: memória duradoura entra no prompt, sem fonte da base.
+  let prompt = "";
+  env.AI = { run: async (model, opts) => { prompt = opts.messages[0].content;
+    return { response: "Pode deixar, Cadinho: resposta curta, como você prefere." }; } };
+  r = await worker.fetch(req("/api/general-message", { text:"oi, tudo bem?" }), env);
+  j = await r.json();
+  assert.match(prompt, /nome do assistente é Michelangelo/);
+  assert.match(prompt, /prefiro respostas curtas/);
+  assert.doesNotMatch(j.reply, /Fontes da base/);
+  assert.deepEqual(j.knowledge, []);
+
+  r = await worker.fetch(req("/api/general-message", { text:"esquece que eu prefiro respostas curtas" }), env);
+  j = await r.json();
+  assert.equal(j.mode, "memory");
+  assert.match(j.reply, /esqueci/);
 });

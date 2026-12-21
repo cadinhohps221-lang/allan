@@ -337,6 +337,41 @@ export class SupabaseStore {
     });
     return rows[0];
   }
+  async memories() {
+    this.require("general_chat.use");
+    try {
+      return await this.request(this.rest("assistant_memories",
+        `active=eq.true&or=(scope.eq.company,operator_id.eq.${this.operator.id})&select=id,scope,key,content,source,created_by,created_at,updated_at&order=updated_at.desc&limit=50`));
+    } catch { return []; }
+  }
+  async saveMemory({key, content, scope = "operator"}) {
+    this.require("general_chat.use");
+    const existing = (await this.memories()).find(m => m.key === key && m.scope === scope);
+    const body = { scope, key, content, source: "operador",
+      operator_id: scope === "operator" ? this.operator.id : null,
+      operator_name: this.operator.name || "", created_by: this.operator.name || "",
+      active: true, updated_at: new Date().toISOString() };
+    if (existing) {
+      const rows = await this.request(this.rest("assistant_memories", `id=eq.${existing.id}`),
+        { method: "PATCH", headers: { Prefer: "return=representation" }, body });
+      return rows[0];
+    }
+    const rows = await this.request(this.rest("assistant_memories"),
+      { method: "POST", headers: { Prefer: "return=representation" }, body });
+    return rows[0];
+  }
+  async forgetMemory(match) {
+    this.require("general_chat.use");
+    const needle = String(match || "").toLowerCase();
+    const rows = (await this.memories()).filter(m =>
+      !needle || m.content.toLowerCase().includes(needle) ||
+      m.key.toLowerCase().includes(needle.replace(/\s+/g, "_")));
+    for (const m of rows) {
+      await this.request(this.rest("assistant_memories", `id=eq.${m.id}`),
+        { method: "PATCH", body: { active: false, updated_at: new Date().toISOString() } });
+    }
+    return rows.length;
+  }
   async searchKnowledge(query, embedding = null) {
     this.require("knowledge.view");
     const today = new Date().toISOString().slice(0, 10);
@@ -519,6 +554,9 @@ export class D1Store {
   async operators() { return []; }
   async updateOperator() { throw new HttpError(400, "login Supabase não configurado"); }
   async generalMessages() { return []; }
+  async memories() { return []; }
+  async saveMemory() { return null; }
+  async forgetMemory() { return 0; }
   async addGeneralMessage() { throw new HttpError(400, "login Supabase não configurado"); }
   async searchKnowledge() { return []; }
   async knowledge() { return []; }

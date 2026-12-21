@@ -1,6 +1,6 @@
 import { HTML } from "./ui.js";
 import { D1Store, SupabaseStore, HttpError } from "./store.js";
-import { emptyClient, extract, classifyDoc, pendencias, progress, correlate, ficha, whatsappMsg, norm, normalizeClientData, detectIntent, dynamicAnswer, analystReply, clientsOverview, divergences, validateAiText, phaseOf, okItems, nextQuestion, parseOnlyName, confirmationAnswer, isGreeting, isGeneralKnowledgeQuestion, isGenericClientName, classifyContext, isConversationalGeneral, isDynamicQuestion, generalFallbackReply, dynamicGuardReply, validateGeneralAiText } from "./logic.js";
+import { emptyClient, extract, classifyDoc, pendencias, progress, correlate, ficha, whatsappMsg, norm, normalizeClientData, detectIntent, dynamicAnswer, analystReply, clientsOverview, divergences, validateAiText, phaseOf, okItems, nextQuestion, parseOnlyName, confirmationAnswer, isGreeting, isGeneralKnowledgeQuestion, isGenericClientName, classifyContext, isConversationalGeneral, isDynamicQuestion, needsKnowledge, parseMemoryCommand, generalFallbackReply, dynamicGuardReply, validateGeneralAiText } from "./logic.js";
 
 const capFirst = s => s ? s[0].toUpperCase()+s.slice(1) : s;
 const json = (o, status=200) => new Response(JSON.stringify(o), {status, headers:{"content-type":"application/json; charset=utf-8"}});
@@ -126,11 +126,13 @@ async function generalKnowledgeReply(env, store, text){
   const operatorName=store.operator?.name||"";
   const dynamic=isDynamicQuestion(text);
   const conversational=isConversationalGeneral(text);
-  // Saudação/conversa/ajuda geral não depende da base: não busca fonte nem
-  // devolve guard. Base só é exigida para regra dinâmica/factual sem fonte.
-  const shouldSearch=dynamic||!conversational;
+  // Nome/personalidade/memória/saudação/papo: conversa, sem buscar nem citar
+  // base. Base só quando a pergunta pede regra/procedimento/fonte.
+  const shouldSearch=needsKnowledge(text);
   const embedding=shouldSearch&&store.mode==="supabase"?await embedText(env,text):null;
-  const entries=shouldSearch?await store.searchKnowledge(text,embedding):[];
+  let entries=shouldSearch?await store.searchKnowledge(text,embedding):[];
+  // Limiar de relevância: não anexar fonte só porque a busca retornou algo.
+  entries=entries.filter(e=>(e.score??99)>=10||isAuthoritativeDynamicEntry(e));
   let history=[];
   if(store.mode==="supabase"){
     try{ history=(await store.generalMessages()).slice(-8); }catch{ history=[]; }
@@ -141,7 +143,23 @@ async function generalKnowledgeReply(env, store, text){
       !String(m.text||"").startsWith("Segundo a base de conhecimento:"))
     .map(m=>({role:m.role==="user"?"user":"assistant",
     content:String(m.text||"").slice(0,900)})).filter(m=>m.content);
+  const memories=store.mode==="supabase"?await store.memories():[];
+  const memoryBlock=memories.length?"\nMemória duradoura do operador/empresa (use naturalmente, NÃO cite como fonte da base; em regra dinâmica, fonte vigente vence a memória e a divergência deve ser apontada):\n"+memories.map(m=>"- "+m.content).join("\n"):"";
   let reply, usage=null, mode="conversation";
+  const memoryCmd=parseMemoryCommand(text);
+  if(memoryCmd&&store.mode==="supabase"){
+    if(memoryCmd.action==="save"){
+      await store.saveMemory(memoryCmd);
+      reply=memoryCmd.name
+        ? `${memoryCmd.name}! Gostei${operatorName?", "+operatorName:""}. Pode deixar que já guardei: a partir de agora sou o ${memoryCmd.name}, seu analista aqui na Agilizar.`
+        : `Guardado${operatorName?", "+operatorName:""}. Vou lembrar disso nas próximas conversas: ${memoryCmd.content}`;
+    }else{
+      const n=await store.forgetMemory(memoryCmd.match);
+      reply=n?`Pronto, esqueci ${n===1?"isso":n+" memórias"}. Se quiser, me conta de novo do jeito certo que eu guardo.`:"Não achei essa memória por aqui. Me diz com outras palavras o que você quer que eu esqueça?";
+    }
+    await store.addGeneralMessage("assistant",reply,[],{mode:"memory"});
+    return {reply,entries:[],usage:null,mode:"memory"};
+  }
   const dynamicEntries=dynamic?entries.filter(isAuthoritativeDynamicEntry):entries;
   if(dynamic&&!dynamicEntries.length){
     mode="dynamic-guard";
@@ -157,7 +175,7 @@ async function generalKnowledgeReply(env, store, text){
     reply="Pelo que está na base:\n"+usableEntries.slice(0,3).map((e,i)=>
       `${i+1}. ${cleanExcerpt(e)}`).join("\n")+"\n\nFontes da base:\n"+usableEntries.slice(0,3).map((e,i)=>`${i+1}. ${sourceLine(e)}`).join("\n");
     const result=await runAi(env,{important:true,maxTokens:650,temperature:0.1,messages:[
-      {role:"system",content:PERSONALITY+" Você é o Analista de Processos em chat geral, sem nenhum dado de cliente. Responda em pt-BR, em linguagem clara e direta, no máximo 8 linhas, sem copiar trechos crus da base e sem despejar texto irrelevante. Use o histórico para manter o contexto. Responda somente JSON válido {\"resposta\":\"...\",\"fontes\":[\"id\"]}. Para regra dinâmica/factual de banco, taxa, parcela, CET, FGTS, MCMV, prazo, elegibilidade, aprovação ou peculiaridade bancária, use só os trechos fornecidos e cite no campo fontes os IDs exatos fornecidos (copie o id inteiro); se não estiver no trecho, diga: não localizado nas fontes atuais; a confirmar. Para saudação, organização do trabalho, uso da ferramenta ou ajuda genérica, converse normalmente e não force a base. Não invente dado nem regra. Liste em números quando listar."},
+      {role:"system",content:PERSONALITY+memoryBlock+" Você é o Analista de Processos em chat geral, sem nenhum dado de cliente. Responda em pt-BR, em linguagem clara e direta, no máximo 8 linhas, sem copiar trechos crus da base e sem despejar texto irrelevante. Use o histórico para manter o contexto. Responda somente JSON válido {\"resposta\":\"...\",\"fontes\":[\"id\"]}. Para regra dinâmica/factual de banco, taxa, parcela, CET, FGTS, MCMV, prazo, elegibilidade, aprovação ou peculiaridade bancária, use só os trechos fornecidos e cite no campo fontes os IDs exatos fornecidos (copie o id inteiro); se não estiver no trecho, diga: não localizado nas fontes atuais; a confirmar. Para saudação, organização do trabalho, uso da ferramenta ou ajuda genérica, converse normalmente e não force a base. Não invente dado nem regra. Liste em números quando listar."},
       ...historyMessages,
       {role:"user",content:`${operatorName?`Operador: ${operatorName}\n`:""}Mensagem: ${text}\n\nTrechos aprovados da base:\n${usableEntries.map(e=>`[id=${e.id}; banco=${e.bank||"geral"}; produto=${e.product||"geral"}; assunto=${e.subject||e.topic}] ${e.title}: ${e.content}`).join("\n\n")}`} ]});
     if(result){
@@ -182,7 +200,7 @@ async function generalKnowledgeReply(env, store, text){
   }else{
     const important=String(text||"").length>180||/checklist|texto|mensagem|organizar|priorizar|roteiro/i.test(text);
     const result=await runAi(env,{important,maxTokens:650,temperature:0.35,messages:[
-      {role:"system",content:PERSONALITY+" Você é o Assistente geral do Analista de Processos da Agilizar Processos Imobiliários, falando com o operador, sem nenhum dado de cliente. Responda em pt-BR, de forma natural, útil e direta. Você pode conversar, cumprimentar, explicar como usar a ferramenta, ajudar a organizar o trabalho e montar texto, roteiro ou checklist genérico mesmo sem fonte na base. Não invente dado de cliente. Não afirme regra dinâmica/factual de banco, taxa, parcela, CET, FGTS, MCMV, prazo, elegibilidade, aprovação ou peculiaridade bancária sem fonte vigente; se isso for pedido, diga: não localizado nas fontes atuais; a confirmar, e explique que precisa cadastrar/aprovar fonte atual na base. Não prometa aprovação nem resultado. Quando listar, use lista numerada."},
+      {role:"system",content:PERSONALITY+memoryBlock+" Você é o Assistente geral do Analista de Processos da Agilizar Processos Imobiliários, falando com o operador, sem nenhum dado de cliente. Responda em pt-BR, de forma natural, útil e direta. Você pode conversar, cumprimentar, explicar como usar a ferramenta, ajudar a organizar o trabalho e montar texto, roteiro ou checklist genérico mesmo sem fonte na base. Não invente dado de cliente. Não afirme regra dinâmica/factual de banco, taxa, parcela, CET, FGTS, MCMV, prazo, elegibilidade, aprovação ou peculiaridade bancária sem fonte vigente; se isso for pedido, diga: não localizado nas fontes atuais; a confirmar, e explique que precisa cadastrar/aprovar fonte atual na base. Não prometa aprovação nem resultado. Quando listar, use lista numerada."},
       ...historyMessages,
       {role:"user",content:(operatorName?`Operador: ${operatorName}\n`:"")+text}]});
     const txt=result?validateGeneralAiText(result.text,text):"";
