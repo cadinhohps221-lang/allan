@@ -35,7 +35,10 @@ function fakeDB(){
       if(/COUNT\(\*\)/.test(sql))return {results:[{n:tables.clients.length}]};
       if(/FROM clients/.test(sql))return {results:[...tables.clients].reverse().map(r=>({id:r.id,data:r.data}))};
       if(/FROM pending_client_creations/.test(sql))return {results:tables.pending_client_creations.filter(r=>r.session_key===this.args[0])};
-      if(/FROM messages/.test(sql))return {results:tables.messages.filter(r=>r.client_id===this.args[0])};
+      if(/FROM messages/.test(sql)){let rows=tables.messages.filter(r=>r.client_id===this.args[0]);
+        if(/ORDER BY id DESC/.test(sql))rows=[...rows].reverse();
+        const lim=sql.match(/LIMIT (\d+)/); if(lim)rows=rows.slice(0,+lim[1]);
+        return {results:rows};}
       throw new Error("SQL não simulado: "+sql);
     },
   });
@@ -104,6 +107,8 @@ test("script da tela compila (regressão: regex de PDF quebrava todos os botões
   assert.match(script,/function closeTriage\(\)\{\$\("triagePanel"\)\.classList\.remove\("open"\);\$\("triageToggle"\)\.classList\.remove\("active"\);\}/);
   assert.match(script,/\$\("new"\)\.onclick=\(\)=>\{closeTriage\(\);generalMode=false;current=null;/);
   assert.match(script,/\$\("general"\)\.onclick=openGeneral;/);
+  assert.match(script,/clearTimeout\(saveTimer\);switchTab\("chat"\);/);
+  assert.match(script,/renderedClientId=null;renderTriagem\(\);/);
   assert.match(script,/voiceTurn[\s\S]*?Processando\.\.\. pode digitar[\s\S]*?clearProcessing\(\);scrollChatToBottom\(\);[\s\S]*?voiceSpeak/);
 });
 
@@ -520,6 +525,30 @@ test("regressão: pasta/atualizar campo entra no cliente, confirma curto, sem fo
   assert.equal(clients.some(c=>c.data.nome==="Pessoa Nova Teste"),false);
   j=await send({general:true,confirmClientId:"0",text:"cria a pasta de Pessoa Nova Teste"});
   assert.ok(j.clientId); assert.match(j.reply,/Criei a pasta/);
+  // Sem data no pedido: pergunta só a data; resposta em pedaços por voz
+  // ("28" depois "11 de 1981") aplica no cliente aberto e baixa pendência.
+  clients=(await (await worker.fetch(req("/api/clients"),env)).json()).clients;
+  const marina=clients.find(c=>c.data.nome==="Marina Exemplo da Silva");
+  assert.ok(marina); assert.equal(marina.data.nascimento,"");
+  assert.ok(marina.pendenciasList.includes("Data de nascimento"));
+  j=await send({general:true,text:"atualiza a data de nascimento da Marina Exemplo da Silva"});
+  assert.equal(j.clientId,marina.id); assert.match(j.reply,/Qual é a data de nascimento\?/);
+  assert.doesNotMatch(j.reply,/Pendências \(/);
+  j=await send({clientId:marina.id,voice:true,text:"28"});
+  assert.match(j.reply,/Qual é o mês e ano do nascimento\?/);
+  j=await send({clientId:marina.id,voice:true,text:"11 de 1981"});
+  assert.equal(j.clientId,marina.id); assert.equal(j.openTriage,true);
+  assert.match(j.reply,/atualizei data de nascimento para 28\/11\/1981/);
+  assert.match(j.reply,/pendência de data de nascimento baixou/);
+  clients=(await (await worker.fetch(req("/api/clients"),env)).json()).clients;
+  const marinaDepois=clients.find(c=>c.id===marina.id);
+  assert.equal(marinaDepois.data.nascimento,"1981-11-28");
+  assert.ok(!marinaDepois.pendenciasList.includes("Data de nascimento"));
+  // Formato direto ditado também persiste.
+  j=await send({clientId:marina.id,voice:true,text:"bota a data de nascimento dela aí 15/03 de 92"});
+  assert.match(j.reply,/atualizei data de nascimento para 15\/03\/1992/);
+  clients=(await (await worker.fetch(req("/api/clients"),env)).json()).clients;
+  assert.equal(clients.find(c=>c.id===marina.id).data.nascimento,"1992-03-15");
   // Saudação no meio: sem reapresentação e sem botão de orientação.
   j=await send({general:true,text:"oi"});
   assert.doesNotMatch(j.reply,/Sou o Michelangelo|Fontes da base/);

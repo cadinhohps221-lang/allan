@@ -55,6 +55,44 @@ function moneyAfter(text, labels){
   return "";
 }
 const MONTHS={janeiro:1,fevereiro:2,marco:3,abril:4,maio:5,junho:6,julho:7,agosto:8,setembro:9,outubro:10,novembro:11,dezembro:12};
+
+// Data de nascimento falada/ditada: 28/11/1981, 28/11 de 1981, 28/11 de 81,
+// 28-11-1981, 28.11.1981, 28 11 1981, 1981-11-28, 28 de novembro de 1981,
+// vinte e oito de novembro de mil novecentos e oitenta e um.
+export function parseBirthDate(textRaw){
+  const text=String(textRaw||""); const n=norm(text);
+  const valid=(y,m,d)=>{
+    y=+y;m=+m;d=+d;
+    if(y<100) y+= y<=26?2000:1900;
+    if(y<1900||y>2026||m<1||m>12||d<1||d>31) return "";
+    const iso=`${y}-${String(m).padStart(2,"0")}-${String(d).padStart(2,"0")}`;
+    const dt=new Date(iso+"T00:00:00Z");
+    return !Number.isNaN(dt.getTime())&&dt.toISOString().slice(0,10)===iso?iso:"";
+  };
+  let m=n.match(/\b(\d{4})-(\d{1,2})-(\d{1,2})\b/);
+  if(m) return valid(m[1],m[2],m[3]);
+  m=n.match(/\b(\d{1,2})[\/.\-](\d{1,2})(?:[\/.\-]|\s+de\s+)(\d{4}|\d{2})\b/);
+  if(m) return valid(m[3],m[2],m[1]);
+  m=n.match(/\b(\d{1,2})\s+de\s+(janeiro|fevereiro|marco|abril|maio|junho|julho|agosto|setembro|outubro|novembro|dezembro)\s+de\s+(\d{4}|\d{2})\b/);
+  if(m) return valid(m[3],MONTHS[m[2]],m[1]);
+  m=n.match(/\b(\d{1,2})\s+(\d{1,2})\s+(\d{4})\b/);
+  if(m) return valid(m[3],m[2],m[1]);
+  // Por extenso (dia e/ou ano), com mês nomeado.
+  m=n.match(/([a-z ]+?)\s+de\s+(janeiro|fevereiro|marco|abril|maio|junho|julho|agosto|setembro|outubro|novembro|dezembro)\s+de\s+([a-z0-9 ]+?)(?:,|\.|$)/);
+  if(m){
+    const dayWords=m[1].trim().split(/\s+/);
+    let day=null;
+    for(let k=Math.min(4,dayWords.length);k>=1&&!day;k--){
+      const cand=dayWords.slice(-k).join(" ");
+      day=/^\d+$/.test(cand)?+cand:wordsToNumber(cand);
+      if(day&&(day<1||day>31)) day=null;
+    }
+    let year=/^\d+$/.test(m[3].trim())?+m[3].trim():wordsToNumber(m[3]);
+    if(!year){const yw=m[3].trim().split(/\s+/);for(let k=yw.length;k>=1&&!year;k--)year=wordsToNumber(yw.slice(0,k).join(" "));}
+    if(day&&year) return valid(year,MONTHS[m[2]],day);
+  }
+  return "";
+}
 export function extract(textRaw){
   const text=String(textRaw||""); const n=norm(text); const out={};
   // e-mail ditado
@@ -72,13 +110,8 @@ export function extract(textRaw){
   if(m&&digits(m[1]).length>=10) out.telefone=digits(m[1]);
   else { m=n.match(/(?:telefone|whatsapp|celular)[:\s]+([a-z0-9 .\-]+?)(?:,|e-?mail|origem|$)/);
     if(m){ const d=spokenDigits(m[1]); if(d.length>=10&&d.length<=11) out.telefone=d; } }
-  // nascimento
-  m=text.match(/nascimento[:\s]*(\d{2})\/(\d{2})\/(\d{4})/i);
-  if(m) out.nascimento=`${m[3]}-${m[2]}-${m[1]}`;
-  else { m=n.match(/nascimento[:\s]+(?:para\s+|em\s+)?([a-z ]+?)\s+de\s+(janeiro|fevereiro|marco|abril|maio|junho|julho|agosto|setembro|outubro|novembro|dezembro)\s+de\s+([a-z ]+?)(?:,|$)/);
-    if(m){ const d=wordsToNumber(m[1]), y=wordsToNumber(m[3]); if(d&&y) out.nascimento=`${y}-${String(MONTHS[m[2]]).padStart(2,"0")}-${String(d).padStart(2,"0")}`; } }
-  if(!out.nascimento){ m=n.match(/nascimento[^0-9]{0,24}(\d{1,2})\s+de\s+(janeiro|fevereiro|marco|abril|maio|junho|julho|agosto|setembro|outubro|novembro|dezembro)\s+de\s+(\d{4})/);
-    if(m) out.nascimento=`${m[3]}-${String(MONTHS[m[2]]).padStart(2,"0")}-${String(m[1]).padStart(2,"0")}`; }
+  // nascimento (só com rótulo, para data solta não virar nascimento no intake)
+  if(/nascimento/.test(n)){ const bd=parseBirthDate(text); if(bd) out.nascimento=bd; }
   // nome
   m=text.match(/(?:cliente|complemento do|complemento da|nome|primeiro proponente|proponente|comprador|compradora)[:\s]+([A-ZÁÉÍÓÚÂÊÔÃÕÇ][\wÁÉÍÓÚÂÊÔÃÕÇáéíóúâêôãõç]+(?:\s+(?:de|da|do|das|dos|[A-ZÁÉÍÓÚÂÊÔÃÕÇ][\wÁÉÍÓÚÂÊÔÃÕÇáéíóúâêôãõç]+)){1,5})/i);
   if(m) out.nome=m[1].replace(/\s+(cpf|telefone|nascimento)$/i,"").trim();
@@ -636,6 +669,9 @@ export function parseClientTargetName(text){
     ||raw.match(/\b(?:conversa|parte|triagem|pasta)\s+(?:do|da|de)\s+(?:cliente\s+)?([A-Za-zÁÉÍÓÚÂÊÔÃÕÇáéíóúâêôãõç' -]+?)(?:\s+e\s+(?:atualiza|corrige|muda|altera)|\s*,|\s+para\s+atualizar)/i)
     ||raw.match(/\b(?:entra|entrar|abre|abrir|mostra|mostrar|vai|ir)\b[^.?!]{0,40}?\bcliente\s+([A-Za-zÁÉÍÓÚÂÊÔÃÕÇáéíóúâêôãõç' -]+)$/i);
   if(m) return cleanSpokenName(m[1]);
+  m=raw.match(/\b(?:nascimento|telefone|whatsapp|celular|e-?mail|cpf|renda|banco|cidade|origem|corretor)\s+(?:do|da|de)\s+([A-Za-zÁÉÍÓÚÂÊÔÃÕÇ][A-Za-zÁÉÍÓÚÂÊÔÃÕÇáéíóúâêôãõç' -]+)$/i);
+  if(m&&!/^(janeiro|fevereiro|março|marco|abril|maio|junho|julho|agosto|setembro|outubro|novembro|dezembro)\b/i.test(m[1].trim()))
+    return cleanSpokenName(m[1]);
   return "";
 }
 const UPDATE_FIELDS=[
@@ -656,19 +692,16 @@ const UPDATE_FIELDS=[
 ];
 export function parseClientFieldUpdate(text){
   const raw=String(text||"").trim(); const n=norm(raw);
-  if(!/\b(atualiza|atualizar|corrige|corrigir|muda|mudar|altera|alterar|coloca|colocar|registra|registrar)\b/.test(n)) return null;
-  const found=UPDATE_FIELDS.find(([,re])=>re.test(n));
-  if(!found) return {field:"",label:"",value:"",missingField:true};
+  if(!/\b(atualiza|atualizar|corrige|corrigir|muda|mudar|altera|alterar|coloca|colocar|registra|registrar|bota|botar|informa|informar|anota|anotar|salva|salvar|grava|gravar)\b/.test(n)) return null;
+  const verbAt=n.search(/\b(atualiza|atualizar|corrige|corrigir|muda|mudar|altera|alterar|coloca|colocar|registra|registrar|bota|botar|informa|informar|anota|anotar|salva|salvar|grava|gravar)\b/);
+  const found=UPDATE_FIELDS.find(([,re])=>{const i=n.search(re);return i>=0&&Math.abs(i-verbAt)<=60;});
+  if(!found) return null;
   const [field,,label]=found;
   const fields=extract(raw);
-  let value=fields[field]||"";
+  let value=field==="nascimento"?parseBirthDate(raw):(fields[field]||"");
   if(!value){
     const after=raw.split(/\b(?:para|pra|como|:|=)\b/i).slice(1).join(" ").replace(/[.!?]+$/,"").trim();
     if(after&&after.length<=80&&!/^(atualiza|corrige|muda|altera)\b/i.test(after)) value=after;
-  }
-  if(field==="nascimento"&&value&&!/^\d{4}-\d{2}-\d{2}$/.test(value)){
-    const d=value.match(/(\d{1,2})\/(\d{1,2})\/(\d{4})/);
-    value=d?`${d[3]}-${d[2].padStart(2,"0")}-${d[1].padStart(2,"0")}`:"";
   }
   if(field==="nascimento"&&value){
     const d=new Date(value+"T00:00:00Z");

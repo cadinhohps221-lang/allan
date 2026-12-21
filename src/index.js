@@ -1,6 +1,6 @@
 import { HTML } from "./ui.js";
 import { D1Store, SupabaseStore, HttpError } from "./store.js";
-import { emptyClient, extract, classifyDoc, pendencias, progress, correlate, ficha, whatsappMsg, norm, normalizeClientData, detectIntent, isExplicitAllClientsQuestion, dynamicAnswer, analystReply, clientsOverview, divergences, validateAiText, phaseOf, okItems, nextQuestion, parseOnlyName, confirmationAnswer, isGreeting, isGeneralKnowledgeQuestion, isGenericClientName, classifyContext, isConversationalGeneral, isDynamicQuestion, needsKnowledge, parseMemoryCommand, generalFallbackReply, dynamicGuardReply, validateGeneralAiText, isClientNavigationCommand, greetingReply, parseClientFolderCommand, parseClientFieldUpdate, parseClientTargetName, matchClientByName, shortSpokenReply } from "./logic.js";
+import { emptyClient, extract, classifyDoc, pendencias, progress, correlate, ficha, whatsappMsg, norm, normalizeClientData, detectIntent, isExplicitAllClientsQuestion, dynamicAnswer, analystReply, clientsOverview, divergences, validateAiText, phaseOf, okItems, nextQuestion, parseOnlyName, confirmationAnswer, isGreeting, isGeneralKnowledgeQuestion, isGenericClientName, classifyContext, isConversationalGeneral, isDynamicQuestion, needsKnowledge, parseMemoryCommand, generalFallbackReply, dynamicGuardReply, validateGeneralAiText, isClientNavigationCommand, greetingReply, parseClientFolderCommand, parseClientFieldUpdate, parseBirthDate, parseClientTargetName, matchClientByName, shortSpokenReply } from "./logic.js";
 
 const capFirst = s => s ? s[0].toUpperCase()+s.slice(1) : s;
 const json = (o, status=200) => new Response(JSON.stringify(o), {status, headers:{"content-type":"application/json; charset=utf-8"}});
@@ -364,7 +364,39 @@ const worker = {
         // UM campo. Troca de verdade para a conversa/triagem do cliente, confirma
         // curto, sem fonte e sem listar todas as pendências.
         const folderCmd=!files.length?parseClientFolderCommand(text):null;
-        const updateCmd=!files.length?parseClientFieldUpdate(text):null;
+        let updateCmd=!files.length?parseClientFieldUpdate(text):null;
+        // Sequência da data: ele perguntou a data de nascimento e o operador
+        // responde só a data (ou em pedaços por voz: "28", "11 de 1981").
+        // Aplica no cliente aberto, sem despejar pendências.
+        if(!updateCmd&&!files.length&&currentClient&&!isGenericClientName(currentClient.data.nome)){
+          const hist=await store.recentHistory(currentClient.id).catch(()=>[]);
+          const lastAssistant=[...hist].reverse().find(m=>m.role==="assistant");
+          const askingBirth=/data de nascimento\?|mês e ano do nascimento|dia do nascimento|ano do nascimento/i.test(lastAssistant?.text||"");
+          if(askingBirth){
+            const firstQ=hist.findIndex(m=>m.role==="assistant"&&/data de nascimento\?/i.test(m.text||""));
+            const pieces=hist.slice(firstQ+1).filter(m=>m.role==="user").map(m=>m.text)
+              .filter(t=>!/atualiza|atualizar|corrige|bota|coloca/i.test(t));
+            const joined=[...pieces,text].join(" ");
+            let value=parseBirthDate(text)||parseBirthDate(joined);
+            if(!value){
+              const nums=[...joined.matchAll(/\b(\d{1,4})\b/g)].map(m=>+m[1]);
+              const year=nums.find(x=>x>=1900&&x<=2026);
+              const rest=nums.filter(x=>x!==year);
+              const day=rest.find(x=>x>=1&&x<=31);
+              const month=rest.find(x=>x!==day&&x>=1&&x<=12);
+              if(day&&month&&year) value=parseBirthDate(`${day}/${month}/${year}`);
+              else if(day||month||year){
+                const missing=!day?"o dia":(!month&&!year?"o mês e ano do nascimento":(!month?"o mês":"o ano do nascimento"));
+                const reply=`Anotei. Qual é ${missing}?`;
+                await store.recordExchange(currentClient.id,operatorName||body.operator,text,reply);
+                return json({clientId:currentClient.id,context:"client",contextLabel:"Cliente: "+currentClient.data.nome,
+                  navigation:true,openTriage:true,alreadyThere:true,pendingFieldUpdate:{field:"nascimento"},
+                  reply,spokenReply:reply});
+              }
+            }
+            if(value) updateCmd={field:"nascimento",label:"data de nascimento",value,missingValue:false,followUp:true};
+          }
+        }
         if(folderCmd||updateCmd){
           const targetName=folderCmd?.name||parseClientTargetName(text)||fields.nome||"";
           let target=null, created=false;
@@ -424,6 +456,7 @@ const worker = {
           await store.recordExchange(target.id,operatorName||body.operator,text,reply);
           return json({clientId:target.id,context:"client",contextLabel:"Cliente: "+target.data.nome,
             navigation:true,openTriage:true,alreadyThere:!!currentClient&&String(currentClient.id)===String(target.id),
+            pendingFieldUpdate:updateCmd?.missingValue?{field:updateCmd.field}:null,
             reply,spokenReply:shortSpokenReply(reply,text)});
         }
         // Navegação explícita: entrar/abrir cliente existente abre conversa

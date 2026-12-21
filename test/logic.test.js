@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { extract, classifyDoc, correlate, emptyClient, pendencias, normalizeClientData, progress, ficha, whatsappMsg } from "../src/logic.js";
+import { extract, classifyDoc, correlate, emptyClient, pendencias, normalizeClientData, progress, ficha, whatsappMsg , parseBirthDate } from "../src/logic.js";
 
 test("extrai texto escrito da Juliana fictícia",()=>{
   const f=extract("Cliente Juliana Teste Pereira, CPF 11111111111, nascimento 15/03/1992, telefone (81) 91111-1111, e-mail juliana.teste@exemplo.com. Casada, só ela compõe renda, renda CLT de R$ 12000. Quer imóvel em Paulista/PE de R$ 450000, entrada de R$ 110000, saldo de FGTS R$ 60000, prazo pretendido de 420 meses. Indicação de corretor, não é Quinto Andar. Banco pretendido: Itaú.");
@@ -143,6 +143,12 @@ test("regressão Michelangelo: saudação, pasta, atualizar campo e voz curta",(
   assert.equal(parseClientFolderCommand("como organizar a pasta do cliente?"),null);
   assert.equal(needsKnowledge("abre a pasta do Maurício de Sá"),false);
   assert.equal(needsKnowledge("como organizar a pasta do cliente?"),true);
+  // Formatos reais ditados pelo Cadinho (regressão Maurício, sem usar o real)
+  for(const t of ["28/11 de 1981","28/11 de 81","28-11-1981","28.11.1981","28 11 1981","1981-11-28","28 de novembro de 1981","vinte e oito de novembro de mil novecentos e oitenta e um"])
+    assert.equal(parseBirthDate(t),"1981-11-28",t);
+  assert.equal(parseClientFieldUpdate("bota a data de nascimento dele aí 28/11 de 81").value,"1981-11-28");
+  assert.equal(parseClientFieldUpdate("atualiza a data de nascimento dele para 28/11 de 1981").value,"1981-11-28");
+  assert.equal(parseClientFieldUpdate("atualiza a data de nascimento de Maurício").missingValue,true);
   const clients=[{id:1,data:{...emptyClient(),nome:"Maurício Miranda Sá"}},
                  {id:2,data:{...emptyClient(),nome:"Juliana Teste Pereira"}}];
   assert.equal(matchClientByName(clients,"Maurício de Sá").client.id,1); // sem truncar, correlaciona
