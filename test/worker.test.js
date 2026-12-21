@@ -131,3 +131,67 @@ test("edição manual na Triagem salva, baixa pendências, persiste e fica 100%"
   r=await worker.fetch(req("/api/clients/999/save",{data}),env);
   assert.equal(r.status,404);
 });
+
+test("inteligência: pergunta livre, status, dinâmico sem fonte, ficha/WhatsApp, divergência",async()=>{
+  const env={DB:fakeDB()};
+  const send=async(body)=>{const r=await worker.fetch(req("/api/message",{operator:"Operador 1",files:[],...body}),env);
+    assert.equal(r.status,200); return r.json();};
+
+  // Cliente novo incompleto: estrutura numerada + pergunta que destrava.
+  let j=await send({text:"Chegou pelo WhatsApp, indicação de corretor. Cliente Juliana Teste Pereira, renda CLT de R$ 12000, só ela compõe renda. Quer imóvel em Paulista/PE de R$ 450000."});
+  assert.ok(j.clientId);
+  assert.match(j.reply,/Situação atual: Juliana Teste Pereira/);
+  assert.match(j.reply,/Pendências \(\d+\):\n1\. /);
+  assert.match(j.reply,/Pergunta para destravar: É cliente de indicação Quinto Andar\?/);
+  const julianaId=j.clientId;
+
+  // Como está a Juliana: correlaciona, não duplica, não altera triagem.
+  j=await send({text:"como está a Juliana?"});
+  assert.equal(j.clientId,julianaId);
+  assert.match(j.reply,/consulta respondida com o cadastro atual/);
+
+  // Pergunta livre no Novo chat: lista numerada, sem criar cliente.
+  j=await send({text:"quais clientes ainda têm pendência?"});
+  assert.equal(j.clientId,null);
+  assert.match(j.reply,/Situação atual dos clientes:\n1\. /);
+  assert.match(j.reply,/Juliana Teste Pereira/);
+
+  // Taxa/FGTS sem fonte: guard determinístico, mesmo com IA tentando inventar.
+  let aiCalled=false;
+  env.AI={run:async()=>{aiCalled=true;return {response:"Taxa de 9,99% e aprovação garantida."};}};
+  j=await send({text:"qual a taxa e a parcela da Juliana? pode usar o FGTS?"});
+  assert.match(j.reply,/não localizado nas fontes atuais/);
+  assert.doesNotMatch(j.reply,/9,99|garantida/);
+  assert.equal(aiCalled,false); // regra dinâmica nem chama a IA
+
+  // IA que inventa em pergunta comum é descartada; fica o determinístico.
+  j=await send({text:"como está a Juliana?"});
+  assert.doesNotMatch(j.reply,/9,99|Leitura do analista/);
+
+  // IA boa entra curta, como leitura do analista, sem repetir pendências.
+  env.AI={run:async(model,opts)=>{
+    assert.match(opts.messages[0].content,/fonte de verdade/);
+    assert.match(opts.messages[1].content,/historicoRecente/);
+    assert.match(opts.messages[1].content,/Juliana Teste Pereira/);
+    return {response:"Falta confirmar a origem antes de cobrar documentos."};}};
+  j=await send({text:"como está a Juliana?"});
+  assert.match(j.reply,/Leitura do analista:\nFalta confirmar a origem/);
+
+  // Ficha e WhatsApp pedidos: artefato limpo, sem IA colada no fim.
+  delete env.AI;
+  j=await send({text:"prepara a ficha do CRM CB da Juliana"});
+  assert.match(j.reply,/nada foi lançado/); assert.match(j.reply,/1\. Cliente: Juliana Teste Pereira/);
+  j=await send({text:"monta a mensagem de WhatsApp da Juliana"});
+  assert.match(j.reply,/nada foi enviado/); assert.match(j.reply,/Olá, Juliana!/);
+
+  // Documento correlacionado com dado divergente: baixa pendência e aponta.
+  j=await send({text:"",files:[{name:"04-comprovantes-renda.pdf",mime:"application/pdf",size:900,
+    text:"Comprovante de renda Juliana Teste Pereira CPF 11111111111 renda CLT de R$ 15000"}]});
+  assert.equal(j.clientId,julianaId);
+  assert.match(j.reply,/Divergências para conferir:\n1\. Renda relatada: estava “12000”, chegou “15000” \(documento\)/);
+  assert.match(j.reply,/pendência baixada/);
+  const r=await worker.fetch(req("/api/clients"),env);
+  const clients=(await r.json()).clients;
+  assert.equal(clients.filter(c=>c.data.nome==="Juliana Teste Pereira").length,1);
+  assert.equal(clients.find(c=>c.id===julianaId).data.renda,"15000"); // documento prevalece
+});

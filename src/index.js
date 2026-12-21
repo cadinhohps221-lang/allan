@@ -1,5 +1,5 @@
 import { HTML } from "./ui.js";
-import { emptyClient, extract, classifyDoc, pendencias, progress, correlate, ficha, whatsappMsg, summary, norm, normalizeClientData } from "./logic.js";
+import { emptyClient, extract, classifyDoc, pendencias, progress, correlate, ficha, whatsappMsg, norm, normalizeClientData, detectIntent, dynamicAnswer, analystReply, clientsOverview, divergences, validateAiText, phaseOf, okItems, nextQuestion } from "./logic.js";
 
 const json = (o, status=200) => new Response(JSON.stringify(o), {status, headers:{"content-type":"application/json; charset=utf-8"}});
 export const SETUP = "Configuração do Cloudflare: no Worker allank, em Settings > Bindings, adicione um banco D1 com o nome DB (crie o banco se ainda não existir) e faça redeploy. As tabelas são criadas automaticamente no primeiro acesso; não precisa rodar migration manualmente. Workers AI com nome AI é opcional.";
@@ -35,18 +35,46 @@ async function allClients(env){
 async function saveClient(env,id,data){
   await env.DB.prepare("UPDATE clients SET data=?,updated_at=CURRENT_TIMESTAMP WHERE id=?").bind(JSON.stringify(data),id).run();
 }
-async function aiReply(env, question, deterministic, data){
-  if(!env.AI) return deterministic;
-  const n=norm(question);
-  if(/taxa|parcela|cet|fgts.*(pode|regra)|mcmv|aprov/.test(n))
-    return deterministic+"\n\nSobre taxa/parcela/FGTS/MCMV/aprovação: não localizado nas fontes atuais desta aplicação; a confirmar na fonte vigente (Help Card atual/módulo do banco). Não vou inventar regra.";
-  try{
-    const r=await env.AI.run("@cf/meta/llama-3.1-8b-instruct",{messages:[
-      {role:"system",content:"Você é o Analista de Processos da Agilizar. Responda em pt-BR, curto, só com os dados fornecidos. Nunca invente dado, taxa, parcela, aprovação ou regra de banco/FGTS/MCMV. Sem fonte, diga a confirmar/não localizado. Pergunte só o necessário para destravar."},
-      {role:"user",content:`Pergunta: ${question}\n\nContexto determinístico da triagem:\n${deterministic}\n\nDados: ${JSON.stringify({...data,docs:undefined})}`}]});
-    const txt=(r.response||"").trim();
-    return txt?deterministic+"\n\n"+txt:deterministic;
-  }catch{ return deterministic; }
+const AI_SYSTEM = [
+ "Você é o Analista de Processos da Agilizar Processos Imobiliários, analista completo de processos de financiamento imobiliário. Responda em pt-BR, direto e curto (no máximo 5 linhas).",
+ "A triagem determinística fornecida é a fonte de verdade: nunca contradiga, nunca sobrescreva campo, nunca invente dado, nome, valor, taxa, parcela, percentual, prazo aprovado, FGTS, MCMV, enquadramento ou regra de banco.",
+ "Regra dinâmica só com fonte vigente (Help Card atual, módulo do banco, normativo, tela ou retorno oficial). Sem fonte acessível aqui, diga: não localizado nas fontes atuais; a confirmar. Não prometa aprovação, taxa, prazo, contrato, registro ou liberação. Simulação não é aprovação.",
+ "Identifique cliente, origem, banco pretendido e fase pelo contexto; não faça o analista repetir informação já disponível. Pergunte só o necessário para destravar, uma pergunta por vez.",
+ "Distinga fato conferido em documento de dado apenas relatado. Aponte divergência entre documento e texto quando ela estiver no contexto.",
+ "Não repita a lista de pendências nem a ficha: elas já vão na resposta. Sua parte é só a leitura do analista: o que a situação significa e qual o próximo passo prático.",
+ "Quando listar itens, use lista numerada. Não misture clientes.",
+].join("\n");
+async function aiReply(env, {question, deterministic, data, history=[], clients=[], intent}){
+  // Intenções em que a resposta determinística já é completa e segura:
+  // IA não entra (não pode inventar regra nem estragar ficha/mensagem copiável).
+  if(!env.AI||["dynamic","ficha","whatsapp"].includes(intent)) return deterministic;
+  const context={
+    cliente:data?{...data,docs:(data.docs||[]).map(d=>({documento:d.title,recebido:d.done}))}:null,
+    fase:data?phaseOf(data):undefined,
+    percentual:data?progress(data):undefined,
+    jaEstaOk:data?okItems(data):undefined,
+    pendencias:data?pendencias(data):undefined,
+    perguntaParaDestravar:data?nextQuestion(data):undefined,
+    clientes:clients.map(c=>({nome:c.data.nome,percentual:c.progress,pendencias:c.pendencias,banco:c.data.banco||"a definir"})),
+    historicoRecente:history.slice(-10).map(m=>({de:m.role==="user"?"equipe":"analista",texto:String(m.text||"").slice(0,600)})),
+  };
+  const messages=[
+    {role:"system",content:AI_SYSTEM},
+    {role:"user",content:`Mensagem da equipe: ${question||"(documentos anexados)"}\n\nContexto completo (fonte de verdade):\n${JSON.stringify(context)}\n\nResposta determinística já montada (não repita):\n${deterministic.slice(0,3000)}\n\nEscreva só a leitura do analista, curta, sem inventar nada.`}];
+  for(const model of ["@cf/meta/llama-3.3-70b-instruct-fp8-fast","@cf/meta/llama-3.1-8b-instruct"]){
+    try{
+      const r=await env.AI.run(model,{messages,max_tokens:350,temperature:0.2});
+      const txt=validateAiText(r.response||"",data);
+      if(txt) return deterministic+"\n\nLeitura do analista:\n"+txt;
+      return deterministic; // IA inventou/prometeu: descarta, fica o determinístico
+    }catch{ /* tenta o próximo modelo; sem IA, fallback determinístico */ }
+  }
+  return deterministic;
+}
+async function recentHistory(env, clientId){
+  if(!clientId) return [];
+  const {results}=await env.DB.prepare("SELECT role,operator,text,created_at FROM messages WHERE client_id=? ORDER BY id DESC LIMIT 12").bind(clientId).all();
+  return [...results].reverse();
 }
 export default {
   async fetch(req, env){
@@ -86,7 +114,11 @@ export default {
         const text=String(body.text||"").slice(0,20000);
         const files=Array.isArray(body.files)?body.files.slice(0,20):[];
         const combined=[text,...files.map(f=>`${f.name}\n${String(f.text||"").slice(0,30000)}`)].join("\n");
-        const fields=extract(combined);
+        const textFields=extract(text);
+        const fileFields=files.length?extract(files.map(f=>`${f.name}\n${String(f.text||"").slice(0,30000)}`).join("\n")):{};
+        // Documento prevalece sobre texto para dado objetivo.
+        const fields={...textFields,...fileFields};
+        const intent=detectIntent(text,files.length>0);
         const clients=await allClients(env);
         let target=null, action="";
         if(body.confirmClientId!==undefined&&body.confirmClientId!==null){
@@ -108,18 +140,27 @@ export default {
           }
           if(corr.status==="linked"){ target=corr.client; action=`reconheci o cliente existente (${corr.why.join(", ")}) e atualizei na conversa dele, sem criar cliente novo.`; }
         }
-        const isQuestion=/\?\s*$/.test(text)&&!files.length&&Object.keys(fields).length<=1;
+        const isQuestion=!files.length&&["question","list","dynamic"].includes(intent)&&Object.keys(fields).length<=1;
         if(!target){
-          if(isQuestion&&!fields.nome){
-            const list=clients.filter(c=>c.pendencias).map(c=>`• ${c.data.nome||"Sem nome"}: ${c.pendencias} pendência(s), ${c.progress}%`).join("\n")||"Nenhum cliente com pendência.";
-            return json({clientId:null,reply:"Situação atual dos clientes:\n"+list+"\n\nPróximo passo: abra o cliente ou jogue a informação/documento no Novo chat que eu correlaciono."});
+          if(isQuestion||intent==="list"){
+            let reply=intent==="dynamic"?dynamicAnswer(null)+"\n\n"+clientsOverview(clients):clientsOverview(clients);
+            reply=await aiReply(env,{question:text,deterministic:reply,data:null,clients,intent});
+            return json({clientId:null,reply});
           }
           const data={...emptyClient(),...fields};
           const r=await env.DB.prepare("INSERT INTO clients(data) VALUES(?)").bind(JSON.stringify(data)).run();
           target={id:r.meta.last_row_id,data}; action="não encontrei correspondência, então criei um cliente novo.";
-        } else {
+        }
+        // Divergências antes de aplicar: documento x cadastro, texto x cadastro.
+        const divs=target?[...divergences(target.data,fileFields,"documento"),
+          ...divergences({...target.data,...fileFields},textFields,"texto")]:[];
+        const infoFields=Object.keys(fields).filter(k=>k!=="nome");
+        const consultOnly=target&&!files.length&&["status","dynamic","ficha","whatsapp","question"].includes(intent)&&!infoFields.length;
+        if(target&&!consultOnly){
           for(const [k,v] of Object.entries(fields)) if(v) target.data[k]=v;
           if(!action) action="informação registrada e triagem atualizada.";
+        } else if(target&&consultOnly){
+          action="consulta respondida com o cadastro atual, sem alterar a triagem nem duplicar cliente.";
         }
         const fileNotes=[];
         for(const f of files){
@@ -139,10 +180,18 @@ export default {
           await env.DB.prepare("INSERT INTO attachments(client_id,message_id,name,mime,size,doc_type,extracted_text) VALUES(?,?,?,?,?,?,?)")
             .bind(target.id,ins.meta.last_row_id,String(f.name||""),String(f.mime||""),+f.size||0,classifyDoc(f.name,f.text||""),String(f.text||"").slice(0,30000)).run();
         }
-        let reply=summary(target.data,action+(fileNotes.length?"\n"+fileNotes.join("\n"):""));
-        if(/ficha.*crm|prepara.*ficha/i.test(text)) reply+="\n\n"+ficha(target.data);
-        if(/mensagem.*whatsapp|texto.*whatsapp/i.test(text)) reply+="\n\n"+whatsappMsg(target.data);
-        reply=await aiReply(env,text,reply,target.data);
+        const history=await recentHistory(env,target.id);
+        let reply;
+        if(intent==="dynamic"&&consultOnly){
+          reply=dynamicAnswer(target.data)+"\n\n"+analystReply({data:target.data,action});
+        } else if(intent==="ficha"){
+          reply="Ficha CRM CB pronta para conferir e copiar (nada foi lançado):\n\n"+ficha(target.data);
+        } else if(intent==="whatsapp"){
+          reply="Mensagem de WhatsApp pronta para copiar (nada foi enviado):\n\n"+whatsappMsg(target.data);
+        } else {
+          reply=analystReply({data:target.data,action,fileNotes,divs});
+        }
+        reply=await aiReply(env,{question:text,deterministic:reply,data:target.data,history,clients,intent});
         await env.DB.prepare("INSERT INTO messages(client_id,role,operator,text) VALUES(?,?,?,?)").bind(target.id,"assistant","",reply).run();
         return json({clientId:target.id,reply});
       }

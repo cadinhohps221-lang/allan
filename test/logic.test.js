@@ -48,3 +48,54 @@ test("ficha CRM CB e mensagem WhatsApp em lista numerada, sem inventar",()=>{
   assert.match(ficha(full),/Pendências: nenhuma ✓/);
   assert.match(whatsappMsg(full),/Recebi tudo o que faltava/);
 });
+
+import { detectIntent, isDynamicQuestion, dynamicAnswer, analystReply, clientsOverview,
+  divergences, nextQuestion, validateAiText, phaseOf } from "../src/logic.js";
+
+test("intenção: status, ficha, WhatsApp, lista e regra dinâmica",()=>{
+  assert.equal(detectIntent("como está a Juliana?"),"status");
+  assert.equal(detectIntent("prepara a ficha do CRM CB da Juliana"),"ficha");
+  assert.equal(detectIntent("monta a mensagem de WhatsApp pra ela"),"whatsapp");
+  assert.equal(detectIntent("quais clientes ainda têm pendência?"),"list");
+  assert.equal(detectIntent("qual a taxa e a parcela dela?"),"dynamic");
+  assert.equal(detectIntent("pode usar o FGTS nesse caso?"),"dynamic");
+  assert.equal(detectIntent("prazo pretendido de 420 meses"),"info");
+  assert.ok(isDynamicQuestion("ela vai ser aprovada no MCMV?"));
+  assert.match(dynamicAnswer({banco:"Itaú"}),/não localizado nas fontes atuais/);
+  assert.match(dynamicAnswer({banco:"Itaú"}),/Help Card atual/);
+});
+
+test("resposta do analista: estrutura Agilizar, numerada, uma pergunta só",()=>{
+  const d={...emptyClient(),nome:"Marina Exemplo da Silva",origem:"Indicação de corretor",
+    renda:"11000",tipoRenda:"CLT",cidade:"Recife/PE",valorImovel:"500000"};
+  const r=analystReply({data:d,action:"cliente novo criado."});
+  assert.match(r,/Situação atual: Marina Exemplo da Silva • fase: Triagem/);
+  assert.match(r,/O que já está ok:\n1\. Cliente/);
+  assert.match(r,/Renda relatada: R\$\s11\.000 \(CLT\) — a conferir em documento/);
+  assert.match(r,/Pendências \(\d+\):\n1\. /);
+  assert.match(r,/Próximo passo:/);
+  // Indicação de corretor sem confirmar Quinto Andar = pergunta que destrava.
+  assert.match(r,/Pergunta para destravar: É cliente de indicação Quinto Andar\?/);
+  assert.equal((r.match(/Pergunta para destravar/g)||[]).length,1);
+  assert.equal(phaseOf({...d,docs:d.docs.map(x=>({...x,done:true}))}),"Triagem");
+});
+
+test("divergência documento x cadastro é apontada; igual não aponta",()=>{
+  const before={...emptyClient(),nome:"Juliana Teste Pereira",renda:"12000",cpf:"11111111111"};
+  const divs=divergences(before,{renda:"15000",cpf:"11111111111"},"documento");
+  assert.equal(divs.length,1);
+  assert.match(divs[0],/Renda relatada: estava “12000”, chegou “15000” \(documento\)\. Documento prevalece/);
+  assert.equal(nextQuestion({...before,quintoAndar:"Não",telefone:"81911111111",origem:"WhatsApp",
+    composicaoRenda:"Só o 1º proponente",cidade:"Paulista/PE",valorImovel:"450000",entrada:"110000",banco:"Itaú"}),
+    "Consegue enviar: Documento de identificação e CPF?");
+});
+
+test("validação da IA: descarta taxa/promessa/valor inventado, aceita leitura curta",()=>{
+  const d={renda:"12000",valorImovel:"450000",entrada:"110000",fgts:"60000"};
+  assert.equal(validateAiText("A taxa fica em 9,99% ao ano.",d),"");
+  assert.equal(validateAiText("Pode ficar tranquilo, aprovação garantida.",d),"");
+  assert.equal(validateAiText("A parcela fica em R$ 3.200 por mês.",d),"");
+  assert.match(validateAiText("Renda relatada de R$ 12.000 ainda precisa de comprovante.",d),/comprovante/);
+  assert.match(clientsOverview([{data:{...emptyClient(),nome:"A Teste"},progress:50,pendencias:3}]),
+    /1\. A Teste — 50% • 3 pendência\(s\)/);
+});

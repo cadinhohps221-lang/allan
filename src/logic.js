@@ -166,6 +166,15 @@ export function correlate(clients, fields, text){
     else if(name&&dn){ const a=name.split(" "),b=dn.split(" ");
       if(a[0]===b[0]&&a[a.length-1]===b[b.length-1]){score+=45;why.push("primeiro e último nome");} }
     if(!fields.nome&&dn&&norm(text).includes(dn)){score+=70;why.push("nome no texto");}
+    // Só o primeiro nome ("como está a Juliana?"): vincula se for único na
+    // lista; se houver duas Julianas, cai em dúvida e pede confirmação.
+    else if(!fields.nome&&dn){
+      const first=dn.split(" ")[0];
+      if(first.length>=3&&new RegExp("\\b"+first+"\\b").test(norm(text))){
+        const sameFirst=clients.filter(c=>norm(c.data.nome||"").split(" ")[0]===first).length;
+        score+=sameFirst===1?50:40; why.push("primeiro nome");
+      }
+    }
     return {client:c,score,why};
   }).filter(x=>x.score>0).sort((a,b)=>b.score-a.score);
   if(!scored.length) return {status:"new"};
@@ -207,13 +216,142 @@ export function whatsappMsg(d){
     ...p.map((x,i)=>`${i+1}. ${x}`),"",
     "Pode me enviar por aqui, por favor?"].join("\n");
 }
-export function summary(d, action){
+export const FIELD_LABELS={nome:"Nome",cpf:"CPF",nascimento:"Nascimento",telefone:"Telefone/WhatsApp",
+ email:"E-mail",origem:"Origem",corretor:"Corretor/parceiro",quintoAndar:"Quinto Andar",
+ estadoCivil:"Estado civil",composicaoRenda:"Composição de renda",conjugeRenda:"Cônjuge compõe renda",
+ renda:"Renda relatada",tipoRenda:"Tipo de renda",cidade:"Cidade do imóvel",valorImovel:"Valor do imóvel",
+ entrada:"Entrada",fgts:"FGTS",prazo:"Prazo pretendido",banco:"Banco pretendido"};
+export function phaseOf(d){
   const p=pendencias(d);
-  return [`Situação atual: ${d.nome||"cliente sem nome"} • ${progress(d)}% da triagem resolvida.`,
-   "","O que já está ok:",
-   ...[d.nome&&"Cliente: "+d.nome,d.origem&&"Origem: "+d.origem,d.valorImovel&&"Imóvel: "+money(d.valorImovel)+(d.cidade?" em "+d.cidade:""),
-       d.renda&&"Renda relatada: "+money(d.renda),d.banco&&"Banco pretendido: "+d.banco].filter(Boolean).map(x=>"• "+x),
-   "",`Pendências (${p.length}):`,...(p.length?p.map((x,i)=>(i+1)+". "+x):["Nenhuma ✓. Triagem completa para conferência."]),
-   "","Próximo passo: "+(p.length?"cobrar/receber o que falta e conferir os documentos.":"conferir tudo, organizar PDF/pasta e preparar a parte do CB."),
-   "","Ação executada: "+action].join("\n");
+  if(!p.length) return "Triagem completa — conferir e preparar a parte do CB";
+  const docTitles=new Set((d.docs||[]).map(x=>x.title));
+  if(p.every(x=>docTitles.has(x))) return "Documentos";
+  return "Triagem";
 }
+// Distingue fato conferido em documento de dado apenas relatado no texto.
+export function okItems(d){
+  const items=[]; const docDone=id=>(d.docs||[]).some(x=>x.id===id&&x.done);
+  if(d.nome) items.push(`Cliente (1º proponente): ${d.nome}`);
+  if(d.cpf) items.push(`CPF ${docDone("identificacao")?"conferido em documento":"relatado, a conferir em documento"}: ${d.cpf}`);
+  if(d.nascimento) items.push(`Nascimento ${docDone("identificacao")?"conferido":"relatado"}: ${d.nascimento}`);
+  if(d.telefone) items.push(`Telefone/WhatsApp relatado: ${d.telefone}`);
+  if(d.email) items.push(`E-mail relatado: ${d.email}`);
+  if(d.origem) items.push(`Origem: ${d.origem}${d.quintoAndar?` | Quinto Andar: ${d.quintoAndar}`:" | Quinto Andar: a confirmar"}${d.corretor?` | Corretor: ${d.corretor}`:""}`);
+  if(d.estadoCivil) items.push(`Estado civil ${docDone("estadoCivilDoc")?"conferido em certidão":"relatado"}: ${d.estadoCivil}`);
+  if(d.composicaoRenda) items.push(`Composição de renda relatada: ${d.composicaoRenda}`);
+  if(d.renda) items.push(`Renda relatada: ${money(d.renda)}${d.tipoRenda?` (${d.tipoRenda})`:""}${docDone("rendaDoc")?" — comprovantes recebidos":" — a conferir em documento"}`);
+  if(d.cidade||d.valorImovel) items.push(`Imóvel pretendido: ${d.cidade||"cidade não localizada"} — ${money(d.valorImovel)}`);
+  if(d.entrada) items.push(`Entrada relatada: ${money(d.entrada)}`);
+  if(d.fgts) items.push(`Saldo de FGTS relatado: ${money(d.fgts)}${docDone("fgtsDoc")?" — CTPS/extrato recebidos":" — a conferir em extrato"}`);
+  if(d.prazo) items.push(`Prazo pretendido: ${d.prazo} meses (pretensão do cliente, não prazo aprovado)`);
+  if(d.banco) items.push(`Banco pretendido: ${d.banco} (a definir/confirmar na fonte vigente)`);
+  const done=(d.docs||[]).filter(x=>x.done);
+  if(done.length) items.push(`Documentos recebidos/conferidos (${done.length}/${(d.docs||[]).length}): ${done.map(x=>x.title).join("; ")}`);
+  return items;
+}
+// Divergência entre o que já estava cadastrado e o que chegou agora.
+// Documento prevalece sobre texto para dado objetivo; texto que corrige
+// cadastro também é aplicado, mas a divergência fica apontada p/ conferência.
+export function divergences(before, fields, source="texto"){
+  const out=[];
+  for(const [k,v] of Object.entries(fields||{})){
+    if(!v||!before?.[k]) continue;
+    const a=norm(before[k]), b=norm(v);
+    if(a===b) continue;
+    if(k==="nome"&&a.split(" ")[0]===b.split(" ")[0]) continue;
+    out.push(`${FIELD_LABELS[k]||k}: estava “${before[k]}”, chegou “${v}” (${source}). `+
+      (source==="documento"?"Documento prevalece; confira se é do mesmo cliente.":"Atualizei pelo texto; confirme se foi correção ou erro de digitação."));
+  }
+  return out;
+}
+// Uma única pergunta, a que mais destrava agora (não repetir o que já se sabe).
+export function nextQuestion(d){
+  if(!d.nome) return "Qual é o nome completo do 1º proponente?";
+  if(!d.quintoAndar&&/corretor|indicacao|imobiliaria/.test(norm(d.origem+" "+d.corretor)))
+    return "É cliente de indicação Quinto Andar?";
+  if(!d.cpf||d.cpf.length!==11) return "Qual é o CPF do 1º proponente, confirmado em documento?";
+  if(!d.telefone) return "Qual é o telefone/WhatsApp do cliente?";
+  if(!d.origem) return "Por onde o cliente chegou: WhatsApp, Instagram ou indicação?";
+  if(!d.quintoAndar) return "É indicação Quinto Andar ou não?";
+  if(!d.composicaoRenda) return "Quem compõe a renda: só o 1º proponente ou também cônjuge/outra pessoa?";
+  if(!d.renda) return "Qual é a renda relatada e o tipo (CLT, autônomo/MEI etc.)?";
+  if(!d.cidade||!d.valorImovel) return "Qual é a cidade e o valor do imóvel pretendido?";
+  if(!d.entrada) return "Quanto o cliente tem de entrada?";
+  if(!d.banco) return "Já há banco pretendido ou ainda está a definir?";
+  const doc=(d.docs||[]).find(x=>!x.done);
+  if(doc) return `Consegue enviar: ${doc.title}?`;
+  return "";
+}
+export function detectIntent(text, hasFiles=false){
+  const n=norm(text);
+  if(isDynamicQuestion(text)) return "dynamic";
+  if(/ficha.*(crm|cb)|prepara.*ficha|monta.*ficha/.test(n)) return "ficha";
+  if(/(mensagem|texto).*(whatsapp|cliente)|cobra.*(documento|pendencia)/.test(n)) return "whatsapp";
+  if(/(quais|lista|todos).*(clientes|pendencia)|quem.*pendencia/.test(n)) return "list";
+  if(/como esta|qual.*situacao|resumo|status|o que falta|quais.*pendencia|proximo passo/.test(n)) return "status";
+  if(!hasFiles&&/\?\s*$/.test(String(text||"").trim())) return "question";
+  return "info";
+}
+// Regra dinâmica (taxa, parcela, FGTS, MCMV, aprovação...) nunca sai da
+// memória da IA: sem fonte vigente acessível nesta aplicação, é a confirmar.
+export function isDynamicQuestion(text){
+  const n=norm(text);
+  if(!/\?|qual|quanto|pode|consegue|da pra|vale/.test(n)) return false;
+  return /taxa|parcela|cet\b|juros|aprov|enquadramento|mcmv|minha casa|fgts.*(pode|usar|regra|vale)|pode usar.*fgts|financia.*(quanto|percentual)|percentual.*financ|prazo maximo|idade.*prazo/.test(n);
+}
+export function dynamicAnswer(d){
+  const banco=d?.banco?` para ${d.banco}`:"";
+  return ["Sobre taxa/parcela/FGTS/MCMV/aprovação: não localizado nas fontes atuais desta aplicação; a confirmar na fonte vigente.",
+   "1. Fonte a consultar, nesta ordem: Help Card atual, módulo vivo do banco, pasta/normativos vigentes, tela/sistema, documento ou retorno oficial do processo.",
+   `2. Sem essa consulta${banco}, não vou inventar taxa, parcela, percentual, enquadramento nem prometer aprovação ou prazo.`,
+   "3. Simulação não é aprovação; pré-aprovação não é contratação.",
+   "Próximo passo: consultar a fonte vigente e só então responder com o parâmetro confirmado."].join("\n");
+}
+export function analystReply({data:d, action="", fileNotes=[], divs=[]}={}){
+  const p=pendencias(d); const ok=okItems(d); const q=nextQuestion(d);
+  const lines=[
+   `Situação atual: ${d.nome||"cliente sem nome"} • fase: ${phaseOf(d)} • ${progress(d)}% da triagem resolvida`+
+     `${d.origem?` • origem: ${d.origem}`:""}${d.banco?` • banco pretendido: ${d.banco}`:" • banco a definir"}.`,
+   "","O que já está ok:",
+   ...(ok.length?ok.map((x,i)=>`${i+1}. ${x}`):["1. Nada confirmado ainda."]),
+   "",`Pendências (${p.length}):`,
+   ...(p.length?p.map((x,i)=>`${i+1}. ${x}`):["Nenhuma ✓. Triagem completa para conferência."]),
+   "","Próximo passo: "+(p.length
+     ?"receber/conferir o que falta na ordem acima, sem pedir de novo o que já está ok."
+     :"conferir tudo, organizar PDF/pasta do cliente e preparar a parte do CB (sem lançar sem autorização).")];
+  if(q&&p.length) lines.push("",`Pergunta para destravar: ${q}`);
+  if(divs.length) lines.push("","Divergências para conferir:",...divs.map((x,i)=>`${i+1}. ${x}`));
+  if(action||fileNotes.length){
+    lines.push("","Ação executada: "+(action||"informação registrada."));
+    fileNotes.forEach((x,i)=>lines.push(`${i+1}. ${x}`));
+  }
+  return lines.join("\n");
+}
+export function clientsOverview(clients){
+  const list=[...(clients||[])].sort((a,b)=>(b.pendencias??pendencias(b.data).length)-(a.pendencias??pendencias(a.data).length));
+  if(!list.length) return "Situação atual: nenhum cliente cadastrado ainda.\n\nPróximo passo: jogue texto ou documento no Novo chat que eu identifico e crio/correlaciono.";
+  const lines=["Situação atual dos clientes:"];
+  list.forEach((c,i)=>{
+    const pend=c.pendencias??pendencias(c.data).length;
+    lines.push(`${i+1}. ${c.data.nome||"Sem nome"} — ${c.progress??progress(c.data)}% • ${pend?pend+" pendência(s)":"sem pendências ✓"} • fase: ${phaseOf(c.data)}${c.data.banco?` • banco pretendido: ${c.data.banco}`:""}`);
+  });
+  const worst=list.find(c=>(c.pendencias??pendencias(c.data).length)>0);
+  lines.push("","Próximo passo: "+(worst?`começar por ${worst.data.nome||"cliente sem nome"}, que tem mais pendências; abra a conversa ou jogue a informação no Novo chat que eu correlaciono sem duplicar.`:"todos completos para conferência; preparar a parte do CB de cada um."));
+  return lines.join("\n");
+}
+// Valida a saída da IA antes de mostrar: a extração determinística é a fonte
+// de verdade. IA que promete, inventa taxa/valor ou se alonga é descartada.
+export function validateAiText(txt, data){
+  let t=String(txt||"").trim().replace(/^#{1,6}\s*/gm,"");
+  if(!t) return "";
+  if(/aprov\w* garantid|garanto|prometo|com certeza (vai|sera) aprov|taxa garantida/.test(norm(t))) return "";
+  if(/\d+[.,]\d+\s*%/.test(t)) return ""; // taxa percentual nunca vem da IA sem fonte
+  const allowed=new Set([data?.renda,data?.valorImovel,data?.entrada,data?.fgts].filter(Boolean).map(v=>String(Number(v))));
+  for(const m of t.matchAll(/r\$\s*([\d.]+)/gi)){
+    if(!allowed.has(String(Number(m[1].replace(/\./g,""))))) return "";
+  }
+  t=t.split("\n").map(x=>x.trim()).filter(Boolean).slice(0,5).join("\n");
+  if(t.length>700) t=t.slice(0,700).trim()+"…";
+  return t;
+}
+export function summary(d, action){ return analystReply({data:d, action}); }
