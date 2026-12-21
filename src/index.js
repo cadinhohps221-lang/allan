@@ -374,7 +374,7 @@ const worker = {
           const askingBirth=/data de nascimento\?|mês e ano do nascimento|dia do nascimento|ano do nascimento/i.test(lastAssistant?.text||"");
           if(askingBirth){
             let firstQ=-1;
-            hist.forEach((m,i)=>{if(m.role==="assistant"&&/atualizei data de nascimento/i.test(m.text||""))firstQ=-2;
+            hist.forEach((m,i)=>{if(m.role==="assistant"&&/atualizei data de nascimento/i.test(m.text||""))firstQ=-1;
               else if(m.role==="assistant"&&/data de nascimento\?/i.test(m.text||"")&&firstQ===-1)firstQ=i;});
             if(firstQ<0)firstQ=hist.length-1;
             const pieces=hist.slice(firstQ+1).filter(m=>m.role==="user").map(m=>m.text)
