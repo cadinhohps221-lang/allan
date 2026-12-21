@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import worker from "../src/index.js";
 import { emptyClient } from "../src/logic.js";
+import { SupabaseStore } from "../src/store.js";
 
 const operator = { id: "op-1", name: "Admin Teste", email: "admin@exemplo.com", role: "admin", active: true, permissions: [] };
 function fakeSupabase() {
@@ -62,6 +63,23 @@ const req = (path, body, token = "jwt-teste") => new Request("https://allank.exa
   method: body ? "POST" : "GET",
   headers: { authorization: "Bearer " + token, ...(body ? { "content-type": "application/json" } : {}) },
   body: body ? JSON.stringify(body) : undefined,
+});
+
+test("Supabase: fetch nativo não perde o this no Workers (regressão Illegal invocation)", async () => {
+  function thisSensitiveFetch(url) {
+    if (this !== globalThis) {
+      throw new TypeError("Illegal invocation: function called with incorrect `this` reference.");
+    }
+    assert.match(url, /\/auth\/v1\/user$/);
+    return Promise.resolve(new Response(JSON.stringify({ id: "op-1" }),
+      { headers: { "content-type": "application/json" } }));
+  }
+  const store = new SupabaseStore({
+    SUPABASE_URL: "https://example.supabase.co",
+    SUPABASE_PUBLISHABLE_KEY: "sb_publishable_teste",
+    SUPABASE_FETCH: thisSensitiveFetch,
+  }, "jwt-teste");
+  assert.deepEqual(await store.request("/auth/v1/user"), { id: "op-1" });
 });
 
 test("Supabase: exige login e usa JWT do operador com chave publicável", async () => {

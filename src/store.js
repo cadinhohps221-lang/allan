@@ -69,7 +69,9 @@ export class SupabaseStore {
     this.base = String(env.SUPABASE_URL || "").replace(/\/$/, "");
     this.key = env.SUPABASE_PUBLISHABLE_KEY || "";
     this.token = accessToken || "";
-    this.fetch = env.SUPABASE_FETCH || fetch;
+    // Workers' native fetch throws "Illegal invocation" when detached from
+    // globalThis and later called as this.fetch(...). Bind explicitly.
+    this.fetch = (env.SUPABASE_FETCH || fetch).bind(globalThis);
     this.operator = null;
     this.user = null;
   }
