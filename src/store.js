@@ -239,6 +239,10 @@ export class SupabaseStore {
       const type = classifyDoc(f.name, f.text || "");
       const requirement = REQUIREMENT_BY_DOC[type] || null;
       let bytes = null, sha = null, storagePath = null, duplicateOf = null, version = 1;
+      // Todo documento incluído precisa do arquivo original. Sem bytes,
+      // falha fechado em vez de criar registro "pendente" sem original.
+      if (!f.dataBase64) throw new HttpError(400,
+        `Arquivo original ausente: ${f.name || "documento"}. Anexe o arquivo novamente.`);
       if (f.dataBase64) {
         bytes = decodeBase64(f.dataBase64);
         if (bytes.length > 25 * 1024 * 1024) throw new HttpError(413, `Arquivo muito grande: ${f.name}`);
@@ -262,7 +266,22 @@ export class SupabaseStore {
           `client_id=eq.${target.id}&code=eq.${requirement}&status=eq.aberta&select=id&limit=1`));
         resolvedPendencyId = open?.[0]?.id || null;
       }
-      const rows = await this.request(this.rest("documents"), {
+      const pendencyResolution = !requirement
+        ? "tipo_nao_classificado"
+        : resolvedPendencyId ? "pendencia_baixada" : "sem_pendencia_aberta_para_requisito";
+      const pendencyReason = !requirement
+        ? "Tipo não identificado com segurança; nenhuma pendência foi baixada."
+        : resolvedPendencyId
+          ? "Documento vinculado à pendência aberta correspondente."
+          : "Não havia pendência aberta para este requisito no momento do upload (já resolvida ou triagem completa); nenhuma pendência nova foi baixada.";
+      const uploadedByName = this.requestedOperator &&
+          this.operator.name &&
+          this.requestedOperator.toLowerCase() !== this.operator.name.toLowerCase()
+        ? `${this.requestedOperator} (${this.operator.name})`
+        : this.operator.name || this.operator.email;
+      let rows;
+      try {
+        rows = await this.request(this.rest("documents"), {
         method: "POST", headers: { Prefer: "return=representation" },
         body: {
           client_id: target.id, message_id: messageId, requirement_code: requirement,
@@ -272,18 +291,31 @@ export class SupabaseStore {
           original_name: String(f.name || "documento"), organized_name: storagePath ? safeName(f.name) : null,
           mime_type: String(f.mime || ""), size_bytes: bytes?.length || +f.size || 0, sha256: sha,
           extracted_text: String(f.text || "").slice(0, 30000),
-          uploaded_by: this.operator.id, uploaded_by_name: this.operator.name || this.operator.email,
+          uploaded_by: this.operator.id, uploaded_by_name: uploadedByName,
           version, duplicate_of_document_id: duplicateOf,
-          metadata: { original_stored: !!storagePath, duplicate: !!duplicateOf },
+          metadata: { original_stored: !!storagePath, duplicate: !!duplicateOf,
+            requirement_code: requirement,
+            pendency_resolution: pendencyResolution,
+            pendency_resolution_reason: pendencyReason },
         },
-      });
+        });
+      } catch (e) {
+        // Não deixa arquivo órfão no bucket se o registro no banco falhar.
+        if (storagePath) {
+          try {
+            await this.request(`/storage/v1/object/client-documents/${storagePath.split("/").map(encodeURIComponent).join("/")}`,
+              { method: "DELETE", raw: true });
+          } catch { /* mantém o erro original do registro */ }
+        }
+        throw e;
+      }
       const doc = rows[0];
       await this.history("document.uploaded", target.id,
         { document_id: doc.id, doc_type: doc.doc_type, requirement_code: requirement,
           duplicate_of: duplicateOf, original_stored: !!storagePath }, "document", doc.id);
       if (type) {
         const item = target.data.docs.find(d => d.id === type);
-        notes.push(`${f.name}: identificado como “${item?.title || type}”, original guardado no cliente${duplicateOf ? " (duplicidade reconhecida)" : ""}, pendência baixada.`);
+        notes.push(`${f.name}: identificado como “${item?.title || type}”, original guardado no cliente${duplicateOf ? " (duplicidade reconhecida)" : ""}, ${resolvedPendencyId ? "pendência baixada" : "sem pendência aberta para baixar neste requisito"}.`);
       } else {
         notes.push(`${f.name}: original guardado no cliente, mas tipo não identificado com segurança; pendência mantida para conferência.`);
       }

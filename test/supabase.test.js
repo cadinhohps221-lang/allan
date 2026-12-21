@@ -156,12 +156,35 @@ test("Supabase: upload original fica vinculado ao cliente e download é do mesmo
   const doc = JSON.parse(docInsert.opts.body);
   assert.equal(doc.client_id, "client-1");
   assert.equal(doc.uploaded_by, "op-1");
+  assert.equal(doc.uploaded_by_name, "Cadinho");
+  assert.equal(doc.doc_type, "rendaDoc");
+  assert.equal(doc.classification, "rendaDoc");
+  assert.equal(doc.requirement_code, "comprovantes_renda");
+  assert.equal(doc.resolved_pendency_id, null);
+  assert.equal(doc.metadata.pendency_resolution, "sem_pendencia_aberta_para_requisito");
+  assert.match(doc.metadata.pendency_resolution_reason, /Não havia pendência aberta/);
+  assert.equal(doc.extracted_text, "Comprovante de renda Juliana Teste Pereira");
+  assert.equal(doc.version, 1);
   assert.ok(doc.sha256);
   assert.ok(doc.storage_path.startsWith("client-1/"));
+  assert.match(j.reply, /sem pendência aberta para baixar/);
+  assert.doesNotMatch(j.reply, /, pendência baixada\./);
 
   r = await worker.fetch(req("/api/clients/client-1/documents/doc-1/download"), env);
   assert.equal(r.status, 200);
   assert.equal(await r.text(), "pdf-original");
+
+  // Sem arquivo original, falha fechado: nada de registro sem storage_path.
+  const before = calls.length;
+  r = await worker.fetch(req("/api/message", {
+    clientId: "client-1", text: "",
+    files: [{ name: "04-comprovantes-renda.pdf", mime: "application/pdf", size: 12,
+      text: "Comprovante de renda Juliana Teste Pereira" }],
+  }), env);
+  assert.equal(r.status, 400);
+  assert.match((await r.json()).error, /Arquivo original ausente/);
+  assert.ok(!calls.slice(before).some(c =>
+    c.url.endsWith("/rest/v1/documents") && c.opts.method === "POST"));
 });
 
 test("chat geral usa base de conhecimento sem contexto de cliente", async () => {
