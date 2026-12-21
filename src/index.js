@@ -2,6 +2,23 @@ import { HTML } from "./ui.js";
 import { emptyClient, extract, classifyDoc, pendencias, progress, correlate, ficha, whatsappMsg, summary, norm } from "./logic.js";
 
 const json = (o, status=200) => new Response(JSON.stringify(o), {status, headers:{"content-type":"application/json; charset=utf-8"}});
+export const SETUP = "Configuração do Cloudflare: no Worker allank, em Settings > Bindings, adicione um banco D1 com o nome DB (crie o banco se ainda não existir) e faça redeploy. As tabelas são criadas automaticamente no primeiro acesso; não precisa rodar migration manualmente. Workers AI com nome AI é opcional.";
+const SCHEMA = [
+  "CREATE TABLE IF NOT EXISTS clients (id INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)",
+  "CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY AUTOINCREMENT, client_id INTEGER NOT NULL REFERENCES clients(id), role TEXT NOT NULL, operator TEXT NOT NULL DEFAULT '', text TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)",
+  "CREATE TABLE IF NOT EXISTS attachments (id INTEGER PRIMARY KEY AUTOINCREMENT, client_id INTEGER NOT NULL REFERENCES clients(id), message_id INTEGER, name TEXT NOT NULL, mime TEXT NOT NULL DEFAULT '', size INTEGER NOT NULL DEFAULT 0, doc_type TEXT NOT NULL DEFAULT '', extracted_text TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)",
+  "CREATE INDEX IF NOT EXISTS idx_messages_client ON messages(client_id,id)",
+  "CREATE INDEX IF NOT EXISTS idx_attachments_client ON attachments(client_id,id)",
+];
+let schemaReady = false;
+export async function ensureSchema(env){
+  if(schemaReady) return;
+  // Cria as tabelas se a migration D1 ainda não foi aplicada (causa do erro
+  // "no such table: clients" no primeiro deploy). Idempotente.
+  if(typeof env.DB.batch === "function") await env.DB.batch(SCHEMA.map(sql=>env.DB.prepare(sql)));
+  else for(const sql of SCHEMA) await env.DB.prepare(sql).run();
+  schemaReady = true;
+}
 async function allClients(env){
   let {results} = await env.DB.prepare("SELECT id,data FROM clients ORDER BY updated_at DESC,id DESC").all();
   if(!results.length){
@@ -37,7 +54,12 @@ export default {
     const url=new URL(req.url);
     try{
       if(url.pathname==="/" ) return new Response(HTML,{headers:{"content-type":"text/html; charset=utf-8"}});
-      if(!env.DB) return json({error:"Binding D1 'DB' não configurado. Veja o README."},500);
+      if(!env.DB) return json({error:"Binding D1 'DB' não configurado neste Worker. Sem banco, nada é salvo.",setup:SETUP,db:false},500);
+      await ensureSchema(env);
+      if(url.pathname==="/api/health"&&req.method==="GET"){
+        const {results}=await env.DB.prepare("SELECT COUNT(*) AS n FROM clients").all();
+        return json({ok:true,db:true,ai:!!env.AI,clients:results[0]?.n??0});
+      }
       if(url.pathname==="/api/clients"&&req.method==="GET") return json({clients:await allClients(env)});
       let m=url.pathname.match(/^\/api\/clients\/(\d+)\/messages$/);
       if(m&&req.method==="GET"){
@@ -117,6 +139,10 @@ export default {
         return json({clientId:target.id,reply});
       }
       return json({error:"rota não encontrada"},404);
-    }catch(e){ return json({error:String(e?.message||e)},500); }
+    }catch(e){
+      const msg=String(e?.message||e);
+      const dbProblem=/D1|no such table|SQLITE|database/i.test(msg);
+      return json({error:dbProblem?("Erro no banco D1: "+msg):msg, ...(dbProblem?{setup:SETUP,db:false}:{})},500);
+    }
   }
 };

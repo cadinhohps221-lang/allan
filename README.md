@@ -1,6 +1,6 @@
 # Allan — Analista de Processos (Agilizar)
 
-Aplicação standalone do **Analista de Processos** para Cloudflare Workers, projeto **`allan`**,
+Aplicação standalone do **Analista de Processos** para Cloudflare Workers, Worker **`allank`** (https://allank.cadinhohps221.workers.dev/),
 mais os documentos de trabalho da Agilizar Processos Imobiliários em `agilizar/`.
 
 ## O que a aplicação faz
@@ -21,27 +21,21 @@ mais os documentos de trabalho da Agilizar Processos Imobiliários em `agilizar/
 
 ## Atualizar no Cloudflare
 
-Pré-requisitos uma única vez (dashboard ou CLI):
-1. Criar o banco D1 chamado `allan`:
-   `npx wrangler d1 create allan`
-2. Colocar o `database_id` retornado em `wrangler.toml` (substituir `REPLACE_WITH_D1_DATABASE_ID`).
-3. Aplicar as migrations:
-   `npx wrangler d1 migrations apply allan --remote`
-4. Confirmar os bindings do Worker `allan`: **D1** com nome `DB` e, se quiser IA, **Workers AI** com nome `AI`.
+**Para pegar uma correção nova: só redeploy.** No dashboard, abra o Worker `allank`
+conectado a este repositório (branch `main`) e clique em **Deploy**/Retry deployment,
+ou rode `npm install && npx wrangler deploy`.
 
-Deploy/atualização a partir deste repositório:
-```bash
-npm install
-npx wrangler deploy
-```
-No dashboard da Cloudflare, conecte o Worker `allan` a este repositório GitHub (branch `main`) para
-atualizar a cada push, mantendo os bindings `DB` (D1) e `AI` (Workers AI) nas configurações do Worker.
-Rode as migrations D1 quando houver migration nova.
+Pré-requisito único: o Worker precisa do binding **D1** chamado **`DB`**
+(Settings > Bindings > Add > D1 database; crie o banco se não existir).
+**Não precisa rodar migration**: as tabelas são criadas automaticamente no
+primeiro acesso. Workers AI com nome `AI` é opcional.
+Se o binding `DB` faltar, a tela mostra erro claro com essas instruções e nada é salvo.
+Confira em `/api/health` (deve responder `{"ok":true,"db":true,...}`).
 
 Testes locais da lógica: `npm test`.
 
 ## Estrutura
-- `wrangler.toml` — Worker `allan`, bindings D1 `DB` e Workers AI `AI`.
+- `wrangler.toml` — Worker `allank`, bindings D1 `DB` e Workers AI `AI`.
 - `src/index.js` — API do Worker. `src/logic.js` — extração/correlação/pendências. `src/ui.js` — tela.
 - `migrations/0001_init.sql` — tabelas `clients`, `messages`, `attachments`.
 - `agilizar/` — desenho, instruções, perfil, simulador e exemplos fictícios.

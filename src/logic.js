@@ -110,17 +110,19 @@ export function extract(textRaw){
   return out;
 }
 export function classifyDoc(name, text=""){
-  const s=norm(name+" "+text.slice(0,4000));
+  // Nome do arquivo manda primeiro: um comprovante de residência que cita o CPF
+  // no conteúdo não pode virar "identificação".
   const rules=[
-    ["identificacao",/identifica|cpf|\brg\b|cnh|habilitacao/],
+    ["origemDoc",/origem confirmada|origem-confirmada|corretor.*confirmad|indicacao confirmada/],
     ["residencia",/residencia|endereco|conta de (luz|agua|energia)/],
-    ["estadoCivilDoc",/certidao|estado civil|casamento|nascimento.*certidao/],
-    ["rendaDoc",/comprovante.*renda|holerite|contracheque|declaracao.*renda/],
+    ["estadoCivilDoc",/certidao|estado civil|casamento/],
+    ["rendaDoc",/comprovantes?-renda|comprovante.*renda|holerite|contracheque|declaracao.*renda/],
     ["fgtsDoc",/ctps|fgts|carteira de trabalho/],
     ["imovelDoc",/matricula|imovel|vendedor|escritura/],
-    ["origemDoc",/origem confirmada|corretor.*confirmad|indicacao confirmada/],
+    ["identificacao",/identifica|\bcpf\b|\brg\b|cnh|habilitacao/],
   ];
-  for(const [id,re] of rules) if(re.test(s)) return id;
+  for(const source of [norm(name), norm(text.slice(0,4000))])
+    for(const [id,re] of rules) if(re.test(source)) return id;
   return "";
 }
 export function pendencias(d){
