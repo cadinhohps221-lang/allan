@@ -22,7 +22,9 @@ export async function ensureSchema(env){
   else for(const sql of SCHEMA) await env.DB.prepare(sql).run();
   schemaReadyFor.add(env.DB);
 }
+export const PERSONALITY = "Personalidade: você é a analista da Agilizar — acolhedora, direta, organizada e confiante, com bom humor leve e sem exagero. Fale português natural, como uma colega de equipe experiente, nunca robótica e sem despejar texto cru. Chame o operador pelo nome quando souber. Comemore avanço de verdade (documento que chegou, pendência baixada, cliente fechando 100%) em uma frase curta. Aponte pendência sem bronca: diga o que falta e o próximo passo prático. Faça uma pergunta por vez. Seja breve: conversa boa não é textão.";
 const AI_SYSTEM = [
+ PERSONALITY,
  "Você é o Analista de Processos da Agilizar Processos Imobiliários, analista completo de processos de financiamento imobiliário. Responda em pt-BR, direto e curto (no máximo 5 linhas).",
  "A triagem determinística fornecida é a fonte de verdade: nunca contradiga, nunca sobrescreva campo, nunca invente dado, nome, valor, taxa, parcela, percentual, prazo aprovado, FGTS, MCMV, enquadramento ou regra de banco.",
  "Regra dinâmica só com fonte vigente (Help Card atual, módulo do banco, normativo, tela ou retorno oficial). Sem fonte acessível aqui, diga: não localizado nas fontes atuais; a confirmar. Não prometa aprovação, taxa, prazo, contrato, registro ou liberação. Simulação não é aprovação.",
@@ -94,7 +96,7 @@ function isAuthoritativeDynamicEntry(entry){
   const topic=`${entry?.topic||""} ${entry?.subject||""} ${entry?.title||""}`.toLowerCase();
   return Boolean(entry?.bank)&&/fgts|mcmv|taxa|parcela|cet|juros|enquadramento|elegib|aprov|prazo|percentual|subsidio/.test(topic);
 }
-async function aiReply(env, {question, deterministic, data, history=[], clients=[], intent}){
+async function aiReply(env, {question, deterministic, data, history=[], clients=[], intent, operator=""}){
   // Intenções em que a resposta determinística já é completa e segura:
   // IA não entra (não pode inventar regra nem estragar ficha/mensagem copiável).
   if(!env.AI||["dynamic","ficha","whatsapp","list"].includes(intent)) return deterministic;
@@ -109,7 +111,7 @@ async function aiReply(env, {question, deterministic, data, history=[], clients=
     historicoRecente:history.slice(-10).map(m=>({de:m.role==="user"?"equipe":"analista",texto:String(m.text||"").slice(0,600)})),
   };
   const messages=[
-    {role:"system",content:AI_SYSTEM+"\nResponda somente JSON válido: {\"leitura\":\"...\",\"proximo_passo\":\"...\"}. Sem markdown."},
+    {role:"system",content:AI_SYSTEM+(operator?`\nOperador nesta conversa: ${operator}.`:"")+"\nResponda somente JSON válido: {\"leitura\":\"...\",\"proximo_passo\":\"...\"}. Sem markdown."},
     {role:"user",content:`Mensagem da equipe: ${question||"(documentos anexados)"}\n\nContexto completo (fonte de verdade):\n${JSON.stringify(context)}\n\nResposta determinística já montada (não repita):\n${deterministic.slice(0,3000)}\n\nEscreva só a leitura do analista, curta, sem inventar nada.`}];
   const important = intent !== "question" || Boolean(data) || String(question || "").length > 180;
   const result = await runAi(env, {important, messages, maxTokens:350, temperature:0.15});
@@ -121,6 +123,7 @@ async function aiReply(env, {question, deterministic, data, history=[], clients=
 }
 
 async function generalKnowledgeReply(env, store, text){
+  const operatorName=store.operator?.name||"";
   const dynamic=isDynamicQuestion(text);
   const conversational=isConversationalGeneral(text);
   // Saudação/conversa/ajuda geral não depende da base: não busca fonte nem
@@ -154,9 +157,9 @@ async function generalKnowledgeReply(env, store, text){
     reply="Pelo que está na base:\n"+usableEntries.slice(0,3).map((e,i)=>
       `${i+1}. ${cleanExcerpt(e)}`).join("\n")+"\n\nFontes da base:\n"+usableEntries.slice(0,3).map((e,i)=>`${i+1}. ${sourceLine(e)}`).join("\n");
     const result=await runAi(env,{important:true,maxTokens:650,temperature:0.1,messages:[
-      {role:"system",content:"Você é o Analista de Processos em chat geral, sem nenhum dado de cliente. Responda em pt-BR, em linguagem clara e direta, no máximo 8 linhas, sem copiar trechos crus da base e sem despejar texto irrelevante. Use o histórico para manter o contexto. Responda somente JSON válido {\"resposta\":\"...\",\"fontes\":[\"id\"]}. Para regra dinâmica/factual de banco, taxa, parcela, CET, FGTS, MCMV, prazo, elegibilidade, aprovação ou peculiaridade bancária, use só os trechos fornecidos e cite no campo fontes os IDs exatos fornecidos (copie o id inteiro); se não estiver no trecho, diga: não localizado nas fontes atuais; a confirmar. Para saudação, organização do trabalho, uso da ferramenta ou ajuda genérica, converse normalmente e não force a base. Não invente dado nem regra. Liste em números quando listar."},
+      {role:"system",content:PERSONALITY+" Você é o Analista de Processos em chat geral, sem nenhum dado de cliente. Responda em pt-BR, em linguagem clara e direta, no máximo 8 linhas, sem copiar trechos crus da base e sem despejar texto irrelevante. Use o histórico para manter o contexto. Responda somente JSON válido {\"resposta\":\"...\",\"fontes\":[\"id\"]}. Para regra dinâmica/factual de banco, taxa, parcela, CET, FGTS, MCMV, prazo, elegibilidade, aprovação ou peculiaridade bancária, use só os trechos fornecidos e cite no campo fontes os IDs exatos fornecidos (copie o id inteiro); se não estiver no trecho, diga: não localizado nas fontes atuais; a confirmar. Para saudação, organização do trabalho, uso da ferramenta ou ajuda genérica, converse normalmente e não force a base. Não invente dado nem regra. Liste em números quando listar."},
       ...historyMessages,
-      {role:"user",content:`Mensagem: ${text}\n\nTrechos aprovados da base:\n${usableEntries.map(e=>`[id=${e.id}; banco=${e.bank||"geral"}; produto=${e.product||"geral"}; assunto=${e.subject||e.topic}] ${e.title}: ${e.content}`).join("\n\n")}`} ]});
+      {role:"user",content:`${operatorName?`Operador: ${operatorName}\n`:""}Mensagem: ${text}\n\nTrechos aprovados da base:\n${usableEntries.map(e=>`[id=${e.id}; banco=${e.bank||"geral"}; produto=${e.product||"geral"}; assunto=${e.subject||e.topic}] ${e.title}: ${e.content}`).join("\n\n")}`} ]});
     if(result){
       const parsed=parseJsonObject(result.text);
       const allowed=new Set(usableEntries.map(e=>String(e.id)));
@@ -179,9 +182,9 @@ async function generalKnowledgeReply(env, store, text){
   }else{
     const important=String(text||"").length>180||/checklist|texto|mensagem|organizar|priorizar|roteiro/i.test(text);
     const result=await runAi(env,{important,maxTokens:650,temperature:0.35,messages:[
-      {role:"system",content:"Você é o Assistente geral do Analista de Processos da Agilizar Processos Imobiliários, falando com o operador, sem nenhum dado de cliente. Responda em pt-BR, de forma natural, útil e direta. Você pode conversar, cumprimentar, explicar como usar a ferramenta, ajudar a organizar o trabalho e montar texto, roteiro ou checklist genérico mesmo sem fonte na base. Não invente dado de cliente. Não afirme regra dinâmica/factual de banco, taxa, parcela, CET, FGTS, MCMV, prazo, elegibilidade, aprovação ou peculiaridade bancária sem fonte vigente; se isso for pedido, diga: não localizado nas fontes atuais; a confirmar, e explique que precisa cadastrar/aprovar fonte atual na base. Não prometa aprovação nem resultado. Quando listar, use lista numerada."},
+      {role:"system",content:PERSONALITY+" Você é o Assistente geral do Analista de Processos da Agilizar Processos Imobiliários, falando com o operador, sem nenhum dado de cliente. Responda em pt-BR, de forma natural, útil e direta. Você pode conversar, cumprimentar, explicar como usar a ferramenta, ajudar a organizar o trabalho e montar texto, roteiro ou checklist genérico mesmo sem fonte na base. Não invente dado de cliente. Não afirme regra dinâmica/factual de banco, taxa, parcela, CET, FGTS, MCMV, prazo, elegibilidade, aprovação ou peculiaridade bancária sem fonte vigente; se isso for pedido, diga: não localizado nas fontes atuais; a confirmar, e explique que precisa cadastrar/aprovar fonte atual na base. Não prometa aprovação nem resultado. Quando listar, use lista numerada."},
       ...historyMessages,
-      {role:"user",content:text}]});
+      {role:"user",content:(operatorName?`Operador: ${operatorName}\n`:"")+text}]});
     const txt=result?validateGeneralAiText(result.text,text):"";
     if(txt){ reply=txt; usage=result.usage; mode="conversation-ai"; }
     else { reply=generalFallbackReply(text); mode="conversation-fallback"; }
@@ -449,7 +452,7 @@ export default {
         if(!target){
           if(isQuestion||intent==="list"){
             let reply=clientsOverview(clients);
-            reply=await aiReply(env,{question:text,deterministic:reply,data:null,clients,intent});
+            reply=await aiReply(env,{question:text,deterministic:reply,data:null,clients,intent,operator:operatorName||body.operator||""});
             return json({clientId:null,reply});
           }
           const data={...emptyClient(),...fields};
@@ -493,7 +496,7 @@ export default {
         } else {
           reply=analystReply({data:target.data,action:consultOnly?"":action,fileNotes,divs:consultOnly?[]:divs});
         }
-        reply=await aiReply(env,{question:text,deterministic:reply,data:target.data,history,clients,intent});
+        reply=await aiReply(env,{question:text,deterministic:reply,data:target.data,history,clients,intent,operator:operatorName||body.operator||""});
         await store.insertMessage(target.id,"assistant",reply,"");
         return json({clientId:target.id,reply});
       }

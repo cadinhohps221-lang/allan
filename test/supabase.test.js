@@ -201,6 +201,9 @@ test("Assistente geral conversa com base vazia e só bloqueia regra dinâmica", 
   env.AI = { run: async (model, opts) => {
     models.push(model);
     assert.match(opts.messages[0].content, /conversar|conversando|Assistente geral/);
+    assert.match(opts.messages[0].content, /acolhedora/);
+    assert.match(opts.messages[0].content, /bom humor leve/);
+    assert.match(opts.messages[0].content, /uma pergunta por vez/);
     return { response: "Olá! Estou funcionando sim. Posso organizar o trabalho, explicar a ferramenta ou ajudar com um cliente quando você jogar os dados no Novo chat." };
   }};
   let r = await worker.fetch(req("/api/general-message", { text: "olá, você está funcionando?" }), env);
@@ -237,7 +240,7 @@ test("Assistente geral: falha/quota da IA usa fallback conversacional claro", as
   let j = await r.json();
   assert.equal(r.status, 200, JSON.stringify(j));
   assert.equal(j.mode, "conversation-fallback");
-  assert.match(j.reply, /Olá! Estou funcionando sim/);
+  assert.match(j.reply, /Olá! Estou por aqui e funcionando sim/);
   assert.doesNotMatch(j.reply, /Não localizado nas fontes atuais|consultei a base/i);
 
   r = await worker.fetch(req("/api/general-message", { text: "como usar a ferramenta?" }), env);

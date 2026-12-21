@@ -307,7 +307,7 @@ test("Novo chat: saudação/pergunta geral não cria nem correlaciona cliente em
 
   j=await send({text:"olá, você está funcionando?"});
   assert.equal(j.clientId,null); assert.equal(j.general,true);
-  assert.match(j.reply,/Estou funcionando sim/);
+  assert.match(j.reply,/Estou por aqui e funcionando sim/);
   assert.doesNotMatch(j.reply,/Não localizado nas fontes atuais|Pendências|Situação atual/);
   assert.equal((await clients()).length,1);
   assert.equal(env.DB._tables.messages.length,0);
