@@ -68,6 +68,15 @@ test("script da tela compila (regressão: regex de PDF quebrava todos os botões
   assert.match(script,/window\.openClient=async id=>[\s\S]*?renderTriagem\(\);renderList\(\);scrollChatToBottom\(\);/);
   assert.ok((script.match(/scrollChatToBottom\(\);/g)||[]).length>=8);
   assert.match(HTML,/#composer\{[^}]*flex:0 0 auto\}/);
+  // Regressão: voz não duplica (um turno, mic fechado ao falar, uma fala/resposta)
+  assert.match(script,/let voiceActive=false,voiceRec=null,voiceState="off",voiceGen=0,voiceTurnSeq=0,voiceBusy=false,voiceLastSpokenKey=""/);
+  assert.match(script,/function voiceListen\(\)\{\s*if\(!voiceActive\|\|voiceBusy\|\|voiceRec\)return;/);
+  assert.match(script,/if\(handled\|\|gen!==voiceGen\)return;/);
+  assert.match(script,/if\(e\.results\[i\]\.isFinal\)/);
+  assert.match(script,/function voiceSpeak\(reply,turnId\)\{[\s\S]*?key===voiceLastSpokenKey[\s\S]*?voiceStopRec\(\);[\s\S]*?speechSynthesis\.cancel\(\);[\s\S]*?let finished=false;/);
+  assert.match(script,/async function voiceTurn\(text\)\{\s*if\(voiceBusy\)return;voiceBusy=true;/);
+  assert.equal((script.match(/speechSynthesis\.speak\(/g)||[]).length,1);
+  assert.doesNotMatch(script,/u\.onend=\(\)=>\{if\(voiceActive\)voiceListen\(\);\};/);
 });
 
 test("sem binding DB: erro claro com instruções, sem fingir que salvou",async()=>{
