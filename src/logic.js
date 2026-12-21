@@ -285,6 +285,33 @@ export function nextQuestion(d){
   if(doc) return `Consegue enviar: ${doc.title}?`;
   return "";
 }
+// Só o nome, sem nenhum outro dado: "Maria Silva", "cliente Maria Silva".
+// Pergunta/status, comando ou nome acompanhado de dados não entra aqui.
+export function parseOnlyName(textRaw){
+  let text=String(textRaw||"").trim().replace(/[.!]+$/,"").trim();
+  text=text.replace(/^(?:novo cliente|cliente novo|cliente|nome(?: do cliente)?)\s*[:\-]?\s+/i,"").trim();
+  if(!text||/[0-9@,;:?/\\]/.test(text)) return "";
+  const words=text.split(/\s+/);
+  if(words.length<1||words.length>6) return "";
+  const stop=new Set(["sim","nao","criar","crie","cria","confirmar","confirmo","cancelar","cancela",
+    "whatsapp","instagram","corretor","banco","renda","imovel","entrada","fgts","prazo","telefone",
+    "email","cpf","documento","documentos","pendencia","pendencias","status","resumo","ficha","mensagem",
+    "como","qual","quais","quem","onde","quando","porque","obrigado","obrigada","bom","boa","dia","tarde","noite"]);
+  const particles=new Set(["de","da","do","das","dos","e"]);
+  for(const w of words){
+    if(!/^[A-Za-zÁÉÍÓÚÂÊÔÃÕÇáéíóúâêôãõç]+(?:[-'][A-Za-zÁÉÍÓÚÂÊÔÃÕÇáéíóúâêôãõç]+)?$/.test(w)) return "";
+    if(stop.has(norm(w))) return "";
+  }
+  if(words.length===1&&words[0].length<3) return "";
+  return words.map((w,i)=>particles.has(norm(w))&&i>0?norm(w)
+    :w[0].toUpperCase()+w.slice(1).toLowerCase()).join(" ");
+}
+export function confirmationAnswer(textRaw){
+  const n=norm(textRaw).trim().replace(/[.!]+$/,"").trim();
+  if(/^(sim|confirmo|confirmar|confirmado|cria|criar|crie|pode criar|cria sim|sim cria|sim pode|pode|isso|correto|ok|quero|desejo|vai|manda ver)$/.test(n)) return "yes";
+  if(/^(nao|negativo|cancela|cancelar|nao cria|nao criar|nao quero|deixa|agora nao|melhor nao)$/.test(n)) return "no";
+  return "";
+}
 export function detectIntent(text, hasFiles=false){
   const n=norm(text);
   if(isDynamicQuestion(text)) return "dynamic";

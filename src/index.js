@@ -1,5 +1,5 @@
 import { HTML } from "./ui.js";
-import { emptyClient, extract, classifyDoc, pendencias, progress, correlate, ficha, whatsappMsg, norm, normalizeClientData, detectIntent, dynamicAnswer, analystReply, clientsOverview, divergences, validateAiText, phaseOf, okItems, nextQuestion } from "./logic.js";
+import { emptyClient, extract, classifyDoc, pendencias, progress, correlate, ficha, whatsappMsg, norm, normalizeClientData, detectIntent, dynamicAnswer, analystReply, clientsOverview, divergences, validateAiText, phaseOf, okItems, nextQuestion, parseOnlyName, confirmationAnswer } from "./logic.js";
 
 const capFirst = s => s ? s[0].toUpperCase()+s.slice(1) : s;
 const json = (o, status=200) => new Response(JSON.stringify(o), {status, headers:{"content-type":"application/json; charset=utf-8"}});
@@ -10,6 +10,7 @@ const SCHEMA = [
   "CREATE TABLE IF NOT EXISTS attachments (id INTEGER PRIMARY KEY AUTOINCREMENT, client_id INTEGER NOT NULL REFERENCES clients(id), message_id INTEGER, name TEXT NOT NULL, mime TEXT NOT NULL DEFAULT '', size INTEGER NOT NULL DEFAULT 0, doc_type TEXT NOT NULL DEFAULT '', extracted_text TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)",
   "CREATE INDEX IF NOT EXISTS idx_messages_client ON messages(client_id,id)",
   "CREATE INDEX IF NOT EXISTS idx_attachments_client ON attachments(client_id,id)",
+  "CREATE TABLE IF NOT EXISTS pending_client_creations (session_key TEXT PRIMARY KEY, name TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)",
 ];
 const schemaReadyFor = new WeakSet();
 export async function ensureSchema(env){
@@ -78,6 +79,20 @@ async function recordExchange(env, clientId, operator, userText, reply){
   await env.DB.prepare("INSERT INTO messages(client_id,role,operator,text) VALUES(?,?,?,?)")
     .bind(clientId,"assistant","",reply).run();
 }
+const pendingKey=body=>String(body.sessionId||body.operator||"default").slice(0,120);
+async function getPendingName(env,body){
+  const fromBody=parseOnlyName(body.pendingNewClientName||"");
+  if(fromBody) return fromBody;
+  const {results}=await env.DB.prepare("SELECT name FROM pending_client_creations WHERE session_key=?").bind(pendingKey(body)).all();
+  return results[0]?.name||"";
+}
+async function setPendingName(env,body,name){
+  await env.DB.prepare("INSERT INTO pending_client_creations(session_key,name) VALUES(?,?) ON CONFLICT(session_key) DO UPDATE SET name=excluded.name,created_at=CURRENT_TIMESTAMP")
+    .bind(pendingKey(body),name).run();
+}
+async function clearPendingName(env,body){
+  await env.DB.prepare("DELETE FROM pending_client_creations WHERE session_key=?").bind(pendingKey(body)).run();
+}
 async function recentHistory(env, clientId){
   if(!clientId) return [];
   const {results}=await env.DB.prepare("SELECT role,operator,text,created_at FROM messages WHERE client_id=? ORDER BY id DESC LIMIT 12").bind(clientId).all();
@@ -127,6 +142,78 @@ export default {
         const fields={...textFields,...fileFields};
         const intent=detectIntent(text,files.length>0);
         const clients=await allClients(env);
+        // Regra do Cadinho: só o nome, sem dados/documento, NÃO cria direto.
+        // Pergunta "Deseja criar um novo cliente?" e só cria após confirmação.
+        const onlyName=!files.length&&intent==="info"&&Object.keys(fields).every(k=>k==="nome")
+          ?parseOnlyName(text):"";
+        const pendingName=await getPendingName(env,body);
+        const answer=!files.length?confirmationAnswer(text):"";
+        const createNamedClient=async name=>{
+          const data={...emptyClient(),nome:name};
+          const r=await env.DB.prepare("INSERT INTO clients(data) VALUES(?)").bind(JSON.stringify(data)).run();
+          const target={id:r.meta.last_row_id,data};
+          const reply=analystReply({data,action:"cliente novo criado após confirmação; conversa/triagem dele aberta."});
+          await recordExchange(env,target.id,body.operator,name,reply);
+          return json({clientId:target.id,reply});
+        };
+        if(pendingName&&body.confirmClientId!==undefined&&body.confirmClientId!==null){
+          await clearPendingName(env,body);
+          if(+body.confirmClientId===0) return createNamedClient(pendingName);
+          const target=clients.find(c=>c.id===+body.confirmClientId);
+          if(target){
+            const reply=analystReply({data:target.data,action:"reconheci o cliente existente confirmado por você e abri a conversa dele, sem duplicar."});
+            await recordExchange(env,target.id,body.operator,pendingName,reply);
+            return json({clientId:target.id,reply});
+          }
+        }
+        if(pendingName&&answer){
+          await clearPendingName(env,body);
+          if(answer==="no"){
+            const reply="Não criei um novo cliente. Me passe mais informações ou documentos para eu identificar/correlacionar.";
+            const current=body.clientId?clients.find(c=>c.id===+body.clientId):null;
+            if(current){ await recordExchange(env,current.id,body.operator,text,reply);
+              return json({clientId:current.id,reply}); }
+            return json({clientId:null,reply});
+          }
+          const corr=correlate(clients,{nome:pendingName},pendingName);
+          if(corr.status==="linked"){
+            const reply=analystReply({data:corr.client.data,action:"já existia cliente com esse nome; abri a conversa dele, sem duplicar."});
+            await recordExchange(env,corr.client.id,body.operator,pendingName,reply);
+            return json({clientId:corr.client.id,reply});
+          }
+          if(corr.status==="doubt"){
+            return json({needsConfirmation:true,pendingNewClientName:pendingName,
+              reply:"Encontrei possível correspondência com cliente existente. Confirme para eu não duplicar nem misturar:",
+              candidates:corr.candidates.map(c=>({id:c.client.id,nome:c.client.data.nome}))});
+          }
+          return createNamedClient(pendingName);
+        }
+        if(pendingName&&!answer) await clearPendingName(env,body);
+        if(onlyName&&body.confirmClientId===undefined){
+          const corr=correlate(clients,{nome:onlyName},onlyName);
+          if(corr.status==="linked"){
+            const reply=analystReply({data:corr.client.data,action:"reconheci o cliente existente e abri a conversa dele, sem duplicar."});
+            await recordExchange(env,corr.client.id,body.operator,text,reply);
+            return json({clientId:corr.client.id,reply});
+          }
+          if(corr.status==="doubt"){
+            return json({needsConfirmation:true,pendingNewClientName:onlyName,
+              reply:"Encontrei possível correspondência com cliente existente. Confirme para eu não duplicar nem misturar:",
+              candidates:corr.candidates.map(c=>({id:c.client.id,nome:c.client.data.nome}))});
+          }
+          await setPendingName(env,body,onlyName);
+          return json({clientId:body.clientId||null,needsCreateConfirmation:true,
+            pendingNewClientName:onlyName,reply:"Deseja criar um novo cliente?"});
+        }
+        if(onlyName&&body.confirmClientId!==undefined&&body.confirmClientId!==null){
+          if(+body.confirmClientId===0) return createNamedClient(onlyName);
+          const target=clients.find(c=>c.id===+body.confirmClientId);
+          if(target){
+            const reply=analystReply({data:target.data,action:"reconheci o cliente existente confirmado por você e abri a conversa dele, sem duplicar."});
+            await recordExchange(env,target.id,body.operator,text,reply);
+            return json({clientId:target.id,reply});
+          }
+        }
         // Pergunta global responde SÓ a lista global numerada, mesmo dentro da
         // conversa de um cliente: sem repetir o cartão/ficha dele, sem afirmar
         // registro/atualização e sem alterar dado nenhum. A troca fica gravada

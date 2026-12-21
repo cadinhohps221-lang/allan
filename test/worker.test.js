@@ -5,7 +5,7 @@ import { HTML } from "../src/ui.js";
 
 // D1 simulado em memória, começando SEM tabelas (reproduz o deploy real).
 function fakeDB(){
-  const tables={}; let seq={clients:0,messages:0,attachments:0};
+  const tables={pending_client_creations:[]}; let seq={clients:0,messages:0,attachments:0};
   const stmt=sql=>({
     sql, args:[],
     bind(...a){this.args=a;return this;},
@@ -14,9 +14,17 @@ function fakeDB(){
         const m=sql.match(/CREATE TABLE IF NOT EXISTS (\w+)/); if(m&&!tables[m[1]])tables[m[1]]=[];
         return {meta:{last_row_id:0}};
       }
+      if(/^DELETE FROM pending_client_creations/.test(sql)){
+        tables.pending_client_creations=tables.pending_client_creations.filter(r=>r.session_key!==this.args[0]);
+        return {meta:{}};
+      }
       let m=sql.match(/INSERT INTO (\w+)\(([^)]+)\)/);
       if(m){const cols=m[2].split(",");const row={id:++seq[m[1]]};
-        cols.forEach((c,i)=>row[c.trim()]=this.args[i]);tables[m[1]].push(row);
+        cols.forEach((c,i)=>row[c.trim()]=this.args[i]);
+        if(m[1]==="pending_client_creations"){
+          tables[m[1]]=tables[m[1]].filter(r=>r.session_key!==row.session_key);
+        }
+        tables[m[1]].push(row);
         return {meta:{last_row_id:row.id}};}
       m=sql.match(/UPDATE clients SET data=\?/);
       if(m){const row=tables.clients.find(r=>r.id===this.args[1]);row.data=this.args[0];return {meta:{}};}
@@ -25,6 +33,7 @@ function fakeDB(){
     async all(){
       if(/COUNT\(\*\)/.test(sql))return {results:[{n:tables.clients.length}]};
       if(/FROM clients/.test(sql))return {results:[...tables.clients].reverse().map(r=>({id:r.id,data:r.data}))};
+      if(/FROM pending_client_creations/.test(sql))return {results:tables.pending_client_creations.filter(r=>r.session_key===this.args[0])};
       if(/FROM messages/.test(sql))return {results:tables.messages.filter(r=>r.client_id===this.args[0])};
       throw new Error("SQL não simulado: "+sql);
     },
@@ -212,4 +221,55 @@ test("inteligência: pergunta livre, status, dinâmico sem fonte, ficha/WhatsApp
   const clients=(await r.json()).clients;
   assert.equal(clients.filter(c=>c.data.nome==="Juliana Teste Pereira").length,1);
   assert.equal(clients.find(c=>c.id===julianaId).data.renda,"15000"); // documento prevalece
+});
+
+test("só nome: pergunta antes de criar; confirma cria/abre; nega não cria; existente não duplica",async()=>{
+  const env={DB:fakeDB()};
+  const send=async(body)=>{const r=await worker.fetch(req("/api/message",
+    {operator:"Operador 1",sessionId:"teste-sessao",files:[],...body}),env);
+    assert.equal(r.status,200); return r.json();};
+  const names=async()=>{const r=await worker.fetch(req("/api/clients"),env);
+    return (await r.json()).clients.map(c=>c.data.nome);};
+
+  // Só nome novo: pergunta exatamente e NÃO cria.
+  let j=await send({text:"Carlos Novo Teste"});
+  assert.equal(j.needsCreateConfirmation,true);
+  assert.equal(j.reply,"Deseja criar um novo cliente?");
+  assert.equal(j.pendingNewClientName,"Carlos Novo Teste");
+  assert.ok(!(await names()).includes("Carlos Novo Teste"));
+
+  // Negação: não cria e pede mais informações.
+  j=await send({text:"não"});
+  assert.equal(j.clientId,null);
+  assert.match(j.reply,/Não criei um novo cliente/);
+  assert.match(j.reply,/mais informações/);
+  assert.ok(!(await names()).includes("Carlos Novo Teste"));
+
+  // De novo só o nome + confirmação: cria e retorna id para abrir conversa/triagem.
+  j=await send({text:"Carlos Novo Teste"});
+  assert.equal(j.reply,"Deseja criar um novo cliente?");
+  j=await send({text:"pode criar"});
+  assert.ok(j.clientId);
+  assert.match(j.reply,/Situação atual: Carlos Novo Teste/);
+  assert.match(j.reply,/cliente novo criado após confirmação/);
+  const carlosId=j.clientId;
+  assert.equal((await names()).filter(n=>n==="Carlos Novo Teste").length,1);
+
+  // Só nome existente: correlaciona/abre o mesmo, sem duplicar e sem perguntar criação.
+  j=await send({text:"Carlos Novo Teste"});
+  assert.equal(j.clientId,carlosId);
+  assert.equal(j.needsCreateConfirmation,undefined);
+  assert.match(j.reply,/sem duplicar/);
+  assert.equal((await names()).filter(n=>n==="Carlos Novo Teste").length,1);
+
+  // Pergunta/status sobre existente não dispara criação.
+  j=await send({text:"como está o Carlos Novo Teste?"});
+  assert.equal(j.clientId,carlosId);
+  assert.equal(j.needsCreateConfirmation,undefined);
+
+  // Nome acompanhado de dados: fluxo atual, cria/correlaciona sem pergunta.
+  j=await send({text:"Cliente Ana Silva Teste, telefone (81) 93333-3333, renda CLT de R$ 7000, só ela compõe renda."});
+  assert.ok(j.clientId);
+  assert.equal(j.needsCreateConfirmation,undefined);
+  assert.ok((await names()).includes("Ana Silva Teste"));
 });
