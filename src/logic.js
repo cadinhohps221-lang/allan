@@ -323,6 +323,86 @@ export function isGreeting(text){
   const n=norm(text).trim().replace(/[!?.\s]+$/,"").trim();
   return /^(ola|oi|opa|alo|bom dia|boa tarde|boa noite|e ai|tudo bem|obrigado|obrigada|valeu)$/.test(n);
 }
+// Conversa do operador com a IA: saudação, funcionamento da ferramenta,
+// organização do trabalho e ajuda genérica NÃO dependem da base de
+// conhecimento. A base vazia só bloqueia regra dinâmica/factual sem fonte.
+export function isConversationalGeneral(text){
+  const n=norm(text).trim();
+  if(!n) return false;
+  if(isGreeting(text)) return true;
+  if(/^(ola|oi|opa|alo|bom dia|boa tarde|boa noite|e ai)\b/.test(n)&&
+     !/\b(cliente|cpf|telefone|documento anexo|segue documento)\b/.test(n)) return true;
+  if(/\b(voce|vc) (esta|ta) funcionando\b|\besta funcionando\b|\bconsegue me ajudar\b|\bpode me ajudar\b|\bquem e voce\b|\bo que voce faz\b|\bpara que (serve|voce serve)\b/.test(n)) return true;
+  if(/\bcomo (usar|uso|funciona|comeco|comecar)\b.*\b(ferramenta|sistema|analista|triagem|novo chat|assistente|chat geral)\b/.test(n)) return true;
+  if(/\b(me ajuda|me ajude|ajuda a|ajude a|quero ajuda|preciso de ajuda)\b.*\b(organizar|montar|escrever|criar|preparar|revisar|resumir|priorizar)\b/.test(n)) return true;
+  if(/\b(monta|monte|cria|crie|escreve|escreva|prepara|prepare|organiza|organize)\b.*\b(texto|mensagem generica|checklist generico|roteiro|lista de tarefas|plano de trabalho)\b/.test(n)) return true;
+  if(/^(obrigado|obrigada|valeu|perfeito|entendi|beleza|show)\b/.test(n)) return true;
+  return false;
+}
+export function generalFallbackReply(text){
+  const n=norm(text).trim();
+  if(/\b(esta|ta) funcionando\b/.test(n)||isGreeting(text)||/^(ola|oi|opa|alo|bom dia|boa tarde|boa noite|e ai)\b/.test(n)){
+    return ["Olá! Estou funcionando sim.",
+      "Posso ajudar de três jeitos:",
+      "1. Conversar e organizar o trabalho com você aqui no Assistente geral.",
+      "2. Receber texto ou documento de um cliente no Novo chat, correlacionar sem duplicar e atualizar a triagem.",
+      "3. Consultar a base de conhecimento quando a dúvida for regra de banco, FGTS, taxa ou MCMV.",
+      "O que você quer fazer agora?"].join("\n");
+  }
+  if(/\bcomo (usar|uso|funciona|comeco|comecar)\b|\bo que voce faz\b|\bpara que serve\b/.test(n)){
+    return ["Funciona assim:",
+      "1. Novo chat: jogue texto, informação ou documento; eu identifico se é cliente novo ou existente, sem duplicar.",
+      "2. Conversa do cliente: acompanhe a conversa e abra a Triagem para ver pendências, documentos e próximo passo.",
+      "3. Assistente geral: converse comigo sem misturar com cliente, organize tarefas e monte textos ou checklists genéricos.",
+      "4. Regra de banco/FGTS/taxa/MCMV: eu só respondo com fonte vigente cadastrada e aprovada na base; sem fonte, fica a confirmar.",
+      "Quer testar com um cliente ou prefere organizar outra coisa primeiro?"].join("\n");
+  }
+  if(/checklist/.test(n)){
+    return ["Checklist genérico de triagem:",
+      "1. Identificar cliente, origem e banco pretendido.",
+      "2. Conferir dados pessoais e de contato.",
+      "3. Conferir renda, composição de renda e estado civil.",
+      "4. Conferir imóvel, valor, entrada e vendedor.",
+      "5. Separar documentos recebidos dos que ainda faltam.",
+      "6. Registrar pendências e definir o próximo passo.",
+      "Exigência específica de banco ou produto continua a confirmar na fonte vigente. Quer que eu adapte esse checklist para algum caso?"].join("\n");
+  }
+  if(/\b(organizar|priorizar|plano de trabalho|lista de tarefas)\b/.test(n)){
+    return ["Vamos organizar. Me jogue as tarefas ou casos em qualquer ordem que eu separo assim:",
+      "1. Urgente: trava cliente ou prazo.",
+      "2. Importante: destrava a próxima etapa.",
+      "3. Pode esperar: não bloqueia ninguém agora.",
+      "Depois eu devolvo a lista numerada com o próximo passo de cada item."].join("\n");
+  }
+  if(/\b(texto|mensagem|escrever|montar|preparar|revisar)\b/.test(n)){
+    return "Consigo ajudar a montar ou revisar o texto. Me diga para quem é, o objetivo e os pontos que não podem faltar; eu devolvo uma versão pronta para você conferir, sem inventar dado de cliente nem regra de banco.";
+  }
+  if(/^(obrigado|obrigada|valeu|perfeito|entendi|beleza|show)\b/.test(n))
+    return "Por nada. Quando quiser, jogue um cliente/documento no Novo chat ou continue conversando comigo aqui.";
+  return ["Estou aqui e consigo conversar com você mesmo sem regra cadastrada na base.",
+    "Posso ajudar a organizar o trabalho, explicar como usar a ferramenta, montar texto/checklist genérico ou preparar uma consulta.",
+    "Se a dúvida for regra dinâmica de banco, taxa, parcela, FGTS ou MCMV, aí eu preciso de fonte vigente aprovada para não inventar.",
+    "Me diga o que você quer resolver agora."].join("\n");
+}
+export function dynamicGuardReply({includeApply=true}={}){
+  const lines=["Não localizado nas fontes atuais da base de conhecimento; a confirmar.",
+    "Não vou inventar regra de banco, taxa, parcela, CET, FGTS, MCMV, prazo, elegibilidade ou aprovação sem fonte vigente.",
+    "Para eu responder com segurança, cadastre e aprove na base uma fonte atual (Help Card atual, módulo vivo do banco, normativo vigente, tela/sistema ou retorno oficial), indicando banco, produto e a regra consultada.",
+    "Se preferir, me diga o banco/produto e eu deixo a consulta organizada para conferir nessa fonte."];
+  if(includeApply) lines.push("Quer que eu aplique isso a algum cliente quando a fonte estiver confirmada? Se sim, me diga o nome ou jogue a informação/documento dele.");
+  return lines.join("\n");
+}
+export function validateGeneralAiText(txt, sourceText=""){
+  let t=String(txt||"").trim().replace(/^#{1,6}\s*/gm,"");
+  if(!t) return "";
+  if(/aprov\w* garantid|garanto|prometo|com certeza (vai|sera) aprov|taxa garantida/.test(norm(t))) return "";
+  const source=norm(sourceText);
+  for(const m of t.matchAll(/\d+[.,]\d+\s*%/g)) if(!source.includes(norm(m[0]))) return "";
+  for(const m of t.matchAll(/r\$\s*[\d.]+/gi)) if(!source.includes(norm(m[0]))) return "";
+  t=t.split("\n").map(x=>x.trim()).filter(Boolean).slice(0,14).join("\n");
+  if(t.length>2200) t=t.slice(0,2200).trim()+"…";
+  return t;
+}
 // Pergunta geral/de conhecimento no Novo chat NÃO é intake: não cria nem
 // correlaciona cliente e não altera triagem. Só vira cliente com nome+dado,
 // documento ou comando explícito de cadastrar/atualizar.
@@ -336,10 +416,11 @@ export function isGeneralKnowledgeQuestion(text, fields={}){
   if(strong.some(k=>fields[k])) return false;
   if(fields.nome&&Object.keys(fields).some(k=>k!=="nome"&&k!=="banco")) return false;
   if(/ficha.*(crm|cb)|mensagem.*whatsapp|quais clientes|lista.*clientes|como esta|qual.*situacao|o que falta|quais.*pendencia/.test(n)) return false;
+  if(isConversationalGeneral(text)) return true;
   const questionForm=/\?\s*$/.test(String(text||"").trim())||
     /^(como|qual|quais|quando|onde|quem|quanto|quantos|por ?que|pode|consigo|consegue|da pra|e possivel|precisa|tem como|me explica|explica|duvida|o que|em que|para que)\b/.test(n);
   if(!questionForm) return false;
-  const topic=/fgts|banco|caixa|itau|inter|bradesco|santander|banco do brasil|\bbrb\b|taxa|parcela|cet\b|juros|financia|mcmv|minha casa|documento|documentacao|regra|aceita|aceitam|autonomo|mei|clt|renda|entrada|imovel|vendedor|matricula|prazo|idade|enquadramento|aprov|simula|quinto andar|corretor|certidao|ctps|comprovante/.test(n);
+  const topic=/fgts|banco|caixa|itau|inter|bradesco|santander|banco do brasil|\bbrb\b|taxa|parcela|cet\b|juros|financia|mcmv|minha casa|documento|documentacao|regra|aceita|aceitam|autonomo|mei|clt|renda|entrada|imovel|vendedor|matricula|prazo|idade|enquadramento|aprov|simula|quinto andar|corretor|certidao|ctps|comprovante|ferramenta|sistema|triagem|assistente|organizar|checklist|texto/.test(n);
   const interrogativeStart=/^(como|qual|quais|quando|onde|quem|quanto|quantos|por ?que|o que|em que|para que)\b/.test(n);
   return topic||interrogativeStart;
 }
@@ -353,7 +434,11 @@ export function classifyContext({text="",fields={},hasFiles=false,currentClientN
   if(hasFiles) return {context:"client",reason:"documento/arquivo é intake de cliente"};
   if(currentClientName&&!isGenericClientName(currentClientName))
     return {context:"client",reason:"conversa aberta de cliente identificado"};
-  if(isGreeting(text)) return {context:"general",reason:"saudação ao operador"};
+  const strongIdEarly=!!(fields.cpf||fields.email||fields.telefone);
+  const clientDataEarly=Object.keys(fields).filter(k=>k!=="nome");
+  if(fields.nome&&(strongIdEarly||clientDataEarly.length)) return {context:"client",reason:"nome acompanhado de dado de cliente"};
+  if(strongIdEarly) return {context:"client",reason:"identificador de cliente"};
+  if(isConversationalGeneral(text)) return {context:"general",reason:"conversa do operador com a IA"};
   if(/(quais|lista|todos).*(clientes|pendencia)|quem.*pendencia/.test(n))
     return {context:"general",reason:"consulta global do operador"};
   if(/como esta|qual.*situacao|resumo|status|o que falta|quais.*pendencia|proximo passo|ficha.*(crm|cb)|prepara.*ficha|monta.*ficha|(mensagem|texto).*(whatsapp|cliente)|cobra.*(documento|pendencia)/.test(n))
@@ -392,7 +477,7 @@ export function isDynamicQuestion(text){
   const questionForm=/\?\s*$/.test(String(text||"").trim())||
     /^(como|qual|quais|quando|onde|quem|quanto|quantos|por ?que|pode|consigo|consegue|da pra|e possivel|precisa|tem como|me explica|explica|o que)\b/.test(n);
   if(!questionForm) return false;
-  return /taxa|parcela|cet\b|juros|aprov|enquadramento|mcmv|minha casa|fgts|financia|percentual|prazo|idade|banco.*(aceita|aceitam|exige|pede)|qual banco|documento.*(precisa|necessario|exigido)|regra/.test(n);
+  return /taxa|parcela|cet\b|juros|aprov|enquadramento|elegib|mcmv|minha casa|fgts|financia|percentual|prazo|idade|subsidio|entrada minima|valor (maximo|minimo)|limite.*(financia|renda|idade|valor)|banco.*(aceita|aceitam|exige|pede)|qual banco|documento.*(precisa|necessario|exigido)|regra|peculiaridade/.test(n);
 }
 export function dynamicAnswer(d){
   const banco=d?.banco?` para ${d.banco}`:"";

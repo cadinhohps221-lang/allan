@@ -1,6 +1,6 @@
 import { HTML } from "./ui.js";
 import { D1Store, SupabaseStore, HttpError } from "./store.js";
-import { emptyClient, extract, classifyDoc, pendencias, progress, correlate, ficha, whatsappMsg, norm, normalizeClientData, detectIntent, dynamicAnswer, analystReply, clientsOverview, divergences, validateAiText, phaseOf, okItems, nextQuestion, parseOnlyName, confirmationAnswer, isGreeting, isGeneralKnowledgeQuestion, isGenericClientName, classifyContext } from "./logic.js";
+import { emptyClient, extract, classifyDoc, pendencias, progress, correlate, ficha, whatsappMsg, norm, normalizeClientData, detectIntent, dynamicAnswer, analystReply, clientsOverview, divergences, validateAiText, phaseOf, okItems, nextQuestion, parseOnlyName, confirmationAnswer, isGreeting, isGeneralKnowledgeQuestion, isGenericClientName, classifyContext, isConversationalGeneral, isDynamicQuestion, generalFallbackReply, dynamicGuardReply, validateGeneralAiText } from "./logic.js";
 
 const capFirst = s => s ? s[0].toUpperCase()+s.slice(1) : s;
 const json = (o, status=200) => new Response(JSON.stringify(o), {status, headers:{"content-type":"application/json; charset=utf-8"}});
@@ -102,33 +102,59 @@ async function aiReply(env, {question, deterministic, data, history=[], clients=
 }
 
 async function generalKnowledgeReply(env, store, text){
-  const embedding=store.mode==="supabase"?await embedText(env,text):null;
-  const entries=await store.searchKnowledge(text,embedding);
-  if(store.mode==="supabase")
+  const dynamic=isDynamicQuestion(text);
+  const conversational=isConversationalGeneral(text);
+  // Saudação/conversa/ajuda geral não depende da base: não busca fonte nem
+  // devolve guard. Base só é exigida para regra dinâmica/factual sem fonte.
+  const shouldSearch=dynamic||!conversational;
+  const embedding=shouldSearch&&store.mode==="supabase"?await embedText(env,text):null;
+  const entries=shouldSearch?await store.searchKnowledge(text,embedding):[];
+  let history=[];
+  if(store.mode==="supabase"){
+    try{ history=(await store.generalMessages()).slice(-8); }catch{ history=[]; }
     await store.addGeneralMessage("user",text,[],{embedding_model:embedding?AI_MODELS.embedding:null});
-  let reply, usage=null;
-  if(!entries.length){
-    reply="Não localizado nas fontes atuais da base de conhecimento; a confirmar. Não vou inventar regra de banco, taxa, parcela, FGTS ou MCMV sem fonte vigente cadastrada e aprovada.";
-  }else{
+  }
+  const historyMessages=history.map(m=>({role:m.role==="user"?"user":"assistant",
+    content:String(m.text||"").slice(0,900)})).filter(m=>m.content);
+  let reply, usage=null, mode="conversation";
+  if(entries.length){
+    mode="knowledge";
     const sources=entries.map((e,i)=>`${i+1}. ${e.bank?e.bank+" — ":""}${e.title} — Fonte: ${e.source_name||e.source_type||"base cadastrada"}${e.valid_until?" (válida até "+e.valid_until+")":""}`).join("\n");
     reply="Base de conhecimento (sem dados de cliente):\n"+entries.map((e,i)=>
       `${i+1}. ${e.bank?e.bank+" — ":""}${e.title}: ${String(e.content).slice(0,900)}`).join("\n")+"\n\nFontes da base:\n"+sources;
     const result=await runAi(env,{important:true,maxTokens:650,temperature:0.1,messages:[
-      {role:"system",content:"Você é o Analista de Processos em chat geral, sem nenhum dado de cliente. Responda somente JSON válido {\"resposta\":\"...\",\"fontes\":[\"id\"]}. Use só os trechos fornecidos e cite apenas IDs fornecidos. Se não estiver no trecho, resposta deve dizer: não localizado nas fontes atuais; a confirmar. Não invente taxa, parcela, FGTS, MCMV, aprovação ou regra de banco. Liste em números quando listar."},
-      {role:"user",content:`Pergunta: ${text}\n\nTrechos:\n${entries.map(e=>`[id=${e.id}; banco=${e.bank||"geral"}; produto=${e.product||"geral"}; assunto=${e.subject||e.topic}] ${e.title}: ${e.content}`).join("\n\n")}`}]});
+      {role:"system",content:"Você é o Analista de Processos em chat geral, sem nenhum dado de cliente. Responda em pt-BR, conversando normalmente. Responda somente JSON válido {\"resposta\":\"...\",\"fontes\":[\"id\"]}. Para regra dinâmica/factual de banco, taxa, parcela, CET, FGTS, MCMV, prazo, elegibilidade, aprovação ou peculiaridade bancária, use só os trechos fornecidos e cite apenas IDs fornecidos; se não estiver no trecho, diga: não localizado nas fontes atuais; a confirmar. Para saudação, organização do trabalho, uso da ferramenta ou ajuda genérica, converse normalmente e não force a base. Não invente dado nem regra. Liste em números quando listar."},
+      ...historyMessages,
+      {role:"user",content:`Mensagem: ${text}\n\nTrechos aprovados da base:\n${entries.map(e=>`[id=${e.id}; banco=${e.bank||"geral"}; produto=${e.product||"geral"}; assunto=${e.subject||e.topic}] ${e.title}: ${e.content}`).join("\n\n")}`} ]});
     if(result){
-      usage=result.usage;
       const parsed=parseJsonObject(result.text);
       const allowed=new Set(entries.map(e=>String(e.id)));
       const cited=Array.isArray(parsed?.fontes)?parsed.fontes.map(String).filter(id=>allowed.has(id)):[];
       const candidate=parsed?.resposta||result.text;
-      const txt=cited.length?validateAiText(candidate,null):"";
-      if(txt) reply=txt+"\n\nFontes da base:\n"+sources;
+      const txt=validateGeneralAiText(candidate,text);
+      // Regra dinâmica só sai da IA com fonte citada; conversa geral pode
+      // responder sem citar, e fonte citada é anexada para conferência.
+      if(txt&&(!dynamic||cited.length)){
+        usage=result.usage;
+        reply=txt+(cited.length?"\n\nFontes da base:\n"+sources:"");
+      }
     }
+  }else if(dynamic){
+    mode="dynamic-guard";
+    reply=dynamicGuardReply();
+  }else{
+    const important=String(text||"").length>180||/checklist|texto|mensagem|organizar|priorizar|roteiro/i.test(text);
+    const result=await runAi(env,{important,maxTokens:650,temperature:0.35,messages:[
+      {role:"system",content:"Você é o Assistente geral do Analista de Processos da Agilizar Processos Imobiliários, falando com o operador, sem nenhum dado de cliente. Responda em pt-BR, de forma natural, útil e direta. Você pode conversar, cumprimentar, explicar como usar a ferramenta, ajudar a organizar o trabalho e montar texto, roteiro ou checklist genérico mesmo sem fonte na base. Não invente dado de cliente. Não afirme regra dinâmica/factual de banco, taxa, parcela, CET, FGTS, MCMV, prazo, elegibilidade, aprovação ou peculiaridade bancária sem fonte vigente; se isso for pedido, diga: não localizado nas fontes atuais; a confirmar, e explique que precisa cadastrar/aprovar fonte atual na base. Não prometa aprovação nem resultado. Quando listar, use lista numerada."},
+      ...historyMessages,
+      {role:"user",content:text}]});
+    const txt=result?validateGeneralAiText(result.text,text):"";
+    if(txt){ reply=txt; usage=result.usage; mode="conversation-ai"; }
+    else { reply=generalFallbackReply(text); mode="conversation-fallback"; }
   }
   if(store.mode==="supabase")
-    await store.addGeneralMessage("assistant",reply,entries.map(e=>e.id),{ai_usage:usage});
-  return {reply,entries,usage};
+    await store.addGeneralMessage("assistant",reply,entries.map(e=>e.id),{ai_usage:usage,mode});
+  return {reply,entries,usage,mode};
 }
 function makeStore(env, req){
   if(env.SUPABASE_URL || env.SUPABASE_PUBLISHABLE_KEY){
@@ -175,8 +201,8 @@ export default {
       if(url.pathname==="/api/general-message"&&req.method==="POST"){
         const body=await req.json(); const text=String(body.text||"").slice(0,20000);
         if(!text.trim()) return json({error:"mensagem vazia"},400);
-        const {reply,entries,usage}=await generalKnowledgeReply(env,store,text);
-        return json({reply,knowledge:entries.map(e=>({id:e.id,bank:e.bank,title:e.title,source:e.source_name||e.source_type||null})),aiUsage:usage});
+        const {reply,entries,usage,mode}=await generalKnowledgeReply(env,store,text);
+        return json({reply,mode,knowledge:entries.map(e=>({id:e.id,bank:e.bank,title:e.title,source:e.source_name||e.source_type||null})),aiUsage:usage});
       }
       if(url.pathname==="/api/general-to-client"&&req.method==="POST"){
         store.require("general_chat.use"); store.require("clients.edit");
@@ -260,17 +286,9 @@ export default {
             reply:"Entendido, é de um cliente. Qual cliente? Me diga o nome completo ou jogue um documento/informação com identificação. Ainda não salvei nada."});
         }
         if(!files.length&&inNewChat&&intent!=="list"&&(contextDecision.context==="general"||body.contextChoice==="general")&&!(pendingNameEarly&&answerEarly)){
-          if(isGreeting(text)){
-            const reply="Olá! Posso ajudar de três jeitos:\n1. Jogue texto ou documento de um cliente que eu identifico, correlaciono sem duplicar e atualizo a triagem.\n2. Pergunte uma regra geral de banco/FGTS/documento que eu consulto a base de conhecimento.\n3. Diga só o nome de um cliente que eu pergunto antes de criar.";
-            if(store.mode==="supabase"){
-              await store.addGeneralMessage("user",text,[],{});
-              await store.addGeneralMessage("assistant",reply,[],{});
-            }
-            return json({clientId:null,general:true,context:"general",contextLabel:"Chat geral — sem cliente",reply});
-          }
-          const {reply,entries,usage}=await generalKnowledgeReply(env,store,text);
-          return json({clientId:null,general:true,context:"general",contextLabel:"Chat geral — sem cliente",
-            reply:reply+"\n\nQuer que eu aplique isso a algum cliente? Se sim, me diga o nome ou jogue a informação/documento dele.",
+          const {reply,entries,usage,mode}=await generalKnowledgeReply(env,store,text);
+          return json({clientId:null,general:true,context:"general",contextLabel:"Chat geral — sem cliente",mode,
+            reply,
             knowledge:entries.map(e=>({id:e.id,bank:e.bank,title:e.title,source:e.source_name||e.source_type||null})),aiUsage:usage});
         }
         if(!files.length&&currentClient&&!isGenericClientName(currentClient.data.nome)&&isGreeting(text)){

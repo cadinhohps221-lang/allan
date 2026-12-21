@@ -297,6 +297,13 @@ test("Novo chat: saudação/pergunta geral não cria nem correlaciona cliente em
   assert.equal((await clients()).length,1);
   assert.equal(env.DB._tables.messages.length,0);
 
+  j=await send({text:"olá, você está funcionando?"});
+  assert.equal(j.clientId,null); assert.equal(j.general,true);
+  assert.match(j.reply,/Estou funcionando sim/);
+  assert.doesNotMatch(j.reply,/Não localizado nas fontes atuais|Pendências|Situação atual/);
+  assert.equal((await clients()).length,1);
+  assert.equal(env.DB._tables.messages.length,0);
+
   // Bug real: "como usar o fgts" caiu no cliente em branco com 22 pendências.
   j=await send({text:"como usar o fgts"});
   assert.equal(j.clientId,null); assert.equal(j.general,true);

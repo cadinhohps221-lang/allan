@@ -6,7 +6,7 @@ import { SupabaseStore } from "../src/store.js";
 
 const operator = { id: "op-1", name: "Cadinho", email: "cadinho@exemplo.com", role: "admin", active: true, permissions: [] };
 const operatorAllan = { id: "op-2", name: "Allan", email: "allan@exemplo.com", role: "consulta", active: true, permissions: [] };
-function fakeSupabase() {
+function fakeSupabase({knowledgeRows=null}={}) {
   const calls = [];
   const client = { id: "client-1", legacy_id: 2, name: "Juliana Teste Pereira",
     triage_data: { ...emptyClient(), nome: "Juliana Teste Pereira" }, progress: 5, updated_at: "2026-12-21T00:00:00Z" };
@@ -45,9 +45,10 @@ function fakeSupabase() {
     if (url.includes("/rest/v1/rpc/match_knowledge")) return json([]);
     if (url.endsWith("/rest/v1/knowledge_entries") && opts.method === "POST")
       return json([{ id: "kb-new", ...JSON.parse(opts.body) }]);
-    if (url.includes("/rest/v1/knowledge_entries?")) return json([{
+    if (url.includes("/rest/v1/knowledge_entries?")) return json(knowledgeRows ?? [{
       id: "kb-1", bank: "Caixa", topic: "FGTS", title: "Quesito teste",
       question: "Pode usar FGTS?", content: "Conteúdo de teste da base.", status: "active", approved_at: "2026-12-21T00:00:00Z", source_name: "Fonte teste" }]);
+    if (url.includes("/rest/v1/general_messages?")) return json([]);
     if (url.endsWith("/rest/v1/general_messages") && opts.method === "POST") {
       return json([{ id: "g-" + calls.length, ...JSON.parse(opts.body) }]);
     }
@@ -191,4 +192,56 @@ test("base: salvar gera embedding e sem aprovação fica rascunho", async () => 
   assert.equal(body.status, "draft");
   assert.equal(body.approved_at, null);
   assert.match(body.embedding, /^\[0\.02/);
+});
+
+
+test("Assistente geral conversa com base vazia e só bloqueia regra dinâmica", async () => {
+  const { env, calls } = fakeSupabase({ knowledgeRows: [] });
+  const models = [];
+  env.AI = { run: async (model, opts) => {
+    models.push(model);
+    assert.match(opts.messages[0].content, /conversar|conversando|Assistente geral/);
+    return { response: "Olá! Estou funcionando sim. Posso organizar o trabalho, explicar a ferramenta ou ajudar com um cliente quando você jogar os dados no Novo chat." };
+  }};
+  let r = await worker.fetch(req("/api/general-message", { text: "olá, você está funcionando?" }), env);
+  let j = await r.json();
+  assert.equal(r.status, 200, JSON.stringify(j));
+  assert.match(j.reply, /Estou funcionando sim/);
+  assert.doesNotMatch(j.reply, /Não localizado nas fontes atuais/);
+  assert.equal(j.mode, "conversation-ai");
+  assert.ok(j.aiUsage?.model);
+  assert.deepEqual(models, ["@cf/meta/llama-3.1-8b-instruct"]);
+  assert.ok(!calls.some(c => c.url.includes("/rest/v1/knowledge_entries?")));
+
+  r = await worker.fetch(req("/api/general-message", { text: "me ajuda a organizar minhas tarefas de hoje" }), env);
+  j = await r.json();
+  assert.match(j.reply, /Estou funcionando sim|organizar/);
+  assert.doesNotMatch(j.reply, /Não localizado nas fontes atuais/);
+
+  const beforeModels = models.length;
+  r = await worker.fetch(req("/api/general-message", { text: "como usar o FGTS?" }), env);
+  j = await r.json();
+  assert.equal(j.mode, "dynamic-guard");
+  assert.match(j.reply, /Não localizado nas fontes atuais/);
+  assert.match(j.reply, /cadastre e aprove na base/);
+  assert.match(j.reply, /aplique isso a algum cliente/);
+  assert.equal(j.aiUsage, null);
+  assert.equal(models.length, beforeModels + 1); // só embedding da busca; nenhum modelo de chat inventa regra
+  assert.equal(models.at(-1), "@cf/baai/bge-m3");
+});
+
+test("Assistente geral: falha/quota da IA usa fallback conversacional claro", async () => {
+  const { env } = fakeSupabase({ knowledgeRows: [] });
+  env.AI = { run: async () => { throw new Error("quota"); } };
+  let r = await worker.fetch(req("/api/general-message", { text: "olá, você está funcionando?" }), env);
+  let j = await r.json();
+  assert.equal(r.status, 200, JSON.stringify(j));
+  assert.equal(j.mode, "conversation-fallback");
+  assert.match(j.reply, /Olá! Estou funcionando sim/);
+  assert.doesNotMatch(j.reply, /Não localizado nas fontes atuais|consultei a base/i);
+
+  r = await worker.fetch(req("/api/general-message", { text: "como usar a ferramenta?" }), env);
+  j = await r.json();
+  assert.match(j.reply, /Novo chat/);
+  assert.match(j.reply, /Assistente geral/);
 });

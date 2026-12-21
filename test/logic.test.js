@@ -53,7 +53,7 @@ test("ficha CRM CB e mensagem WhatsApp em lista numerada, sem inventar",()=>{
 });
 
 import { detectIntent, isDynamicQuestion, dynamicAnswer, analystReply, clientsOverview,
-  divergences, nextQuestion, validateAiText, phaseOf, isGreeting, isGeneralKnowledgeQuestion, classifyContext } from "../src/logic.js";
+  divergences, nextQuestion, validateAiText, phaseOf, isGreeting, isGeneralKnowledgeQuestion, classifyContext, isConversationalGeneral, generalFallbackReply } from "../src/logic.js";
 
 test("intenção: status, ficha, WhatsApp, lista e regra dinâmica",()=>{
   assert.equal(detectIntent("como está a Juliana?"),"status");
@@ -73,6 +73,11 @@ test("intenção: status, ficha, WhatsApp, lista e regra dinâmica",()=>{
     extract("Cliente Ana Silva Teste, telefone (81) 93333-3333, pode usar o FGTS?")),false);
   assert.equal(isGeneralKnowledgeQuestion("saldo de FGTS R$ 60000",extract("saldo de FGTS R$ 60000")),false);
   assert.equal(classifyContext({text:"olá",fields:{}}).context,"general");
+  assert.ok(isConversationalGeneral("olá, você está funcionando?"));
+  assert.equal(classifyContext({text:"olá, você está funcionando?",fields:extract("olá, você está funcionando?")}).context,"general");
+  assert.ok(isConversationalGeneral("me ajuda a organizar minhas tarefas"));
+  assert.match(generalFallbackReply("olá, você está funcionando?"),/Estou funcionando sim/);
+  assert.doesNotMatch(generalFallbackReply("olá, você está funcionando?"),/Não localizado nas fontes atuais/);
   assert.equal(classifyContext({text:"como usar o fgts",fields:extract("como usar o fgts")}).context,"general");
   assert.equal(classifyContext({text:"Cliente Ana Silva Teste, telefone (81) 93333-3333",
     fields:extract("Cliente Ana Silva Teste, telefone (81) 93333-3333")}).context,"client");
