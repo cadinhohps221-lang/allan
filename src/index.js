@@ -1,6 +1,6 @@
 import { HTML } from "./ui.js";
 import { D1Store, SupabaseStore, HttpError } from "./store.js";
-import { emptyClient, extract, classifyDoc, pendencias, progress, correlate, ficha, whatsappMsg, norm, normalizeClientData, detectIntent, dynamicAnswer, analystReply, clientsOverview, divergences, validateAiText, phaseOf, okItems, nextQuestion, parseOnlyName, confirmationAnswer, isGreeting, isGeneralKnowledgeQuestion, isGenericClientName, classifyContext, isConversationalGeneral, isDynamicQuestion, needsKnowledge, parseMemoryCommand, generalFallbackReply, dynamicGuardReply, validateGeneralAiText } from "./logic.js";
+import { emptyClient, extract, classifyDoc, pendencias, progress, correlate, ficha, whatsappMsg, norm, normalizeClientData, detectIntent, isExplicitAllClientsQuestion, dynamicAnswer, analystReply, clientsOverview, divergences, validateAiText, phaseOf, okItems, nextQuestion, parseOnlyName, confirmationAnswer, isGreeting, isGeneralKnowledgeQuestion, isGenericClientName, classifyContext, isConversationalGeneral, isDynamicQuestion, needsKnowledge, parseMemoryCommand, generalFallbackReply, dynamicGuardReply, validateGeneralAiText } from "./logic.js";
 
 const capFirst = s => s ? s[0].toUpperCase()+s.slice(1) : s;
 const json = (o, status=200) => new Response(JSON.stringify(o), {status, headers:{"content-type":"application/json; charset=utf-8"}});
@@ -115,7 +115,7 @@ async function aiReply(env, {question, deterministic, data, history=[], clients=
     jaEstaOk:data?okItems(data):undefined,
     pendencias:data?pendencias(data):undefined,
     perguntaParaDestravar:data?nextQuestion(data):undefined,
-    clientes:clients.map(c=>({nome:c.data.nome,percentual:c.progress,pendencias:c.pendencias,banco:c.data.banco||"a definir"})),
+    clientes:data?undefined:clients.map(c=>({nome:c.data.nome,percentual:c.progress,pendencias:c.pendencias,banco:c.data.banco||"a definir"})),
     historicoRecente:history.slice(-10).map(m=>({de:m.role==="user"?"equipe":"analista",texto:String(m.text||"").slice(0,600)})),
   };
   const messages=[
@@ -336,12 +336,13 @@ const worker = {
         const fileFields=files.length?extract(files.map(f=>`${f.name}\n${String(f.text||"").slice(0,30000)}`).join("\n")):{};
         // Documento prevalece sobre texto para dado objetivo.
         const fields={...textFields,...fileFields};
-        const intent=detectIntent(text,files.length>0);
         const clients=await store.allClients();
         // Saudação/pergunta geral no Novo chat (ou sobre cliente em branco/
         // genérico) NÃO cria nem correlaciona cliente e não altera triagem:
         // responde pelo Assistente geral/base de conhecimento.
         const currentClient=body.clientId?clients.find(c=>String(c.id)===String(body.clientId)):null;
+        const intent=detectIntent(text,files.length>0,
+          currentClient&&!isGenericClientName(currentClient.data.nome)?currentClient.data.nome:"");
         const inNewChat=!body.clientId||!currentClient||isGenericClientName(currentClient.data.nome);
         const pendingNameEarly=parseOnlyName(body.pendingNewClientName||"")||await store.getPendingName(body);
         const answerEarly=!files.length?confirmationAnswer(text):"";
@@ -439,10 +440,9 @@ const worker = {
             return json({clientId:target.id,reply});
           }
         }
-        // Pergunta global responde SÓ a lista global numerada, mesmo dentro da
-        // conversa de um cliente: sem repetir o cartão/ficha dele, sem afirmar
-        // registro/atualização e sem alterar dado nenhum. A troca fica gravada
-        // na conversa aberta só para a tela não perder a resposta.
+        // Lista global só no Assistente geral/Novo chat ou com pedido
+        // explícito de todos. Dentro de cliente, pendências/status/documentos
+        // sem "todos" caem no fluxo daquele cliente, só com o nome dele.
         if(!files.length&&intent==="list"){
           const reply=clientsOverview(clients);
           const current=body.clientId?clients.find(c=>String(c.id)===String(body.clientId)):null;

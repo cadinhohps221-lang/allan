@@ -52,7 +52,7 @@ test("ficha CRM CB e mensagem WhatsApp em lista numerada, sem inventar",()=>{
   assert.match(whatsappMsg(full),/\n3\. Te retorno/);
 });
 
-import { detectIntent, isDynamicQuestion, dynamicAnswer, analystReply, clientsOverview,
+import { detectIntent, isExplicitAllClientsQuestion, isDynamicQuestion, dynamicAnswer, analystReply, clientsOverview,
   divergences, nextQuestion, validateAiText, phaseOf, isGreeting, isGeneralKnowledgeQuestion, classifyContext, isConversationalGeneral, generalFallbackReply, validateGeneralAiText } from "../src/logic.js";
 
 test("intenção: status, ficha, WhatsApp, lista e regra dinâmica",()=>{
@@ -60,6 +60,11 @@ test("intenção: status, ficha, WhatsApp, lista e regra dinâmica",()=>{
   assert.equal(detectIntent("prepara a ficha do CRM CB da Juliana"),"ficha");
   assert.equal(detectIntent("monta a mensagem de WhatsApp pra ela"),"whatsapp");
   assert.equal(detectIntent("quais clientes ainda têm pendência?"),"list");
+  assert.equal(detectIntent("quais são as pendências desse cliente?",false,"Juliana Teste Pereira"),"status");
+  assert.equal(detectIntent("quais documentos faltam?",false,"Juliana Teste Pereira"),"status");
+  assert.equal(detectIntent("quais são as pendências de todos os clientes?",false,"Juliana Teste Pereira"),"list");
+  assert.ok(isExplicitAllClientsQuestion("me mostra as pendências de todos"));
+  assert.equal(isExplicitAllClientsQuestion("quais são as pendências dele?"),false);
   assert.equal(detectIntent("qual a taxa e a parcela dela?"),"dynamic");
   assert.equal(detectIntent("pode usar o FGTS nesse caso?"),"dynamic");
   assert.equal(detectIntent("prazo pretendido de 420 meses"),"info");

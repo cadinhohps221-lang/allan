@@ -212,6 +212,20 @@ test("inteligência: pergunta livre, status, dinâmico sem fonte, ficha/WhatsApp
   assert.match(j.reply,/^Situação atual dos clientes:\n1\. /);
   assert.doesNotMatch(j.reply,/Situação atual: Juliana|O que já está ok|FICHA CRM CB|registrada e triagem atualizada|Leitura do analista/);
 
+  // Regressão Cadinho: dentro da Juliana, pendências são só dela; todos só
+  // quando pedir explicitamente. Cria outra cliente para provar que não vaza.
+  j=await send({text:"Cliente Marina Exemplo da Silva, telefone (81) 90000-1111, renda CLT de R$ 11000."});
+  assert.ok(j.clientId); assert.notEqual(j.clientId,julianaId);
+  j=await send({clientId:julianaId,text:"quais são as pendências desse cliente?"});
+  assert.equal(j.clientId,julianaId);
+  assert.match(j.reply,/Situação atual: Juliana Teste Pereira/);
+  assert.match(j.reply,/Pendências \(\d+\):\n1\. /);
+  assert.doesNotMatch(j.reply,/Situação atual dos clientes|Marina Exemplo/);
+  j=await send({clientId:julianaId,text:"quais são as pendências de todos os clientes?"});
+  assert.match(j.reply,/^Situação atual dos clientes:/);
+  assert.match(j.reply,/Juliana Teste Pereira/);
+  assert.match(j.reply,/Marina Exemplo da Silva/);
+
   // Regressão: taxa/FGTS dentro da conversa responde só o guard + próximo
   // passo, sem cartão completo da Juliana e sem alterar o cadastro.
   j=await send({clientId:julianaId,text:"qual a taxa e a parcela? pode usar o FGTS?"});

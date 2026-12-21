@@ -473,8 +473,8 @@ export function classifyContext({text="",fields={},hasFiles=false,currentClientN
   if(fields.nome&&(strongIdEarly||clientDataEarly.length)) return {context:"client",reason:"nome acompanhado de dado de cliente"};
   if(strongIdEarly) return {context:"client",reason:"identificador de cliente"};
   if(isConversationalGeneral(text)) return {context:"general",reason:"conversa do operador com a IA"};
-  if(/(quais|lista|todos).*(clientes|pendencia)|quem.*pendencia/.test(n))
-    return {context:"general",reason:"consulta global do operador"};
+  if(isExplicitAllClientsQuestion(text))
+    return {context:"general",reason:"consulta explícita de todos os clientes"};
   if(/como esta|qual.*situacao|resumo|status|o que falta|quais.*pendencia|proximo passo|ficha.*(crm|cb)|prepara.*ficha|monta.*ficha|(mensagem|texto).*(whatsapp|cliente)|cobra.*(documento|pendencia)/.test(n))
     return {context:"client",reason:"consulta/comando sobre cliente específico"};
   const strongId=!!(fields.cpf||fields.email||fields.telefone);
@@ -494,13 +494,20 @@ export function classifyContext({text="",fields={},hasFiles=false,currentClientN
   if(n) return {context:"doubt",reason:"sem sinal seguro de cliente nem de pergunta geral"};
   return {context:"doubt",reason:"mensagem vazia"};
 }
-export function detectIntent(text, hasFiles=false){
+// Visão de todos só com pedido explícito de todos/clientes no plural.
+// Dentro de um cliente, "quais são as pendências?" é daquele cliente.
+export function isExplicitAllClientsQuestion(text){
+  const n=norm(text);
+  return /\b(todos|todas)\b.*\b(clientes|pendencias)\b|\bpendencias\b.*\b(todos|todas)\b|\bquais clientes\b|\bquem\b.*\b(clientes|pendencias)\b|\b(lista|resumo|visao geral)\b.*\b(clientes|pendencias)\b/.test(n);
+}
+export function detectIntent(text, hasFiles=false, currentClientName=""){
   const n=norm(text);
   if(isDynamicQuestion(text)) return "dynamic";
   if(/ficha.*(crm|cb)|prepara.*ficha|monta.*ficha/.test(n)) return "ficha";
   if(/(mensagem|texto).*(whatsapp|cliente)|cobra.*(documento|pendencia)/.test(n)) return "whatsapp";
-  if(/(quais|lista|todos).*(clientes|pendencia)|quem.*pendencia/.test(n)) return "list";
-  if(/como esta|qual.*situacao|resumo|status|o que falta|quais.*pendencia|proximo passo/.test(n)) return "status";
+  if(isExplicitAllClientsQuestion(text)) return "list";
+  if(/como esta|qual.*situacao|resumo|status|o que falta|quais.*(pendencias|documentos)|documentos? (faltam|faltando|pendentes)|proximo passo/.test(n)) return "status";
+  if(!currentClientName&&/(quais|lista).*(clientes|pendencia)/.test(n)) return "list";
   if(!hasFiles&&/\?\s*$/.test(String(text||"").trim())) return "question";
   return "info";
 }
