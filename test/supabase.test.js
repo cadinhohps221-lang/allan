@@ -219,15 +219,15 @@ test("Assistente geral conversa com base vazia e só bloqueia regra dinâmica", 
     models.push(model);
     assert.match(opts.messages[0].content, /conversar|conversando|Assistente geral/);
     assert.match(opts.messages[0].content, /Michelangelo/);
-    assert.match(opts.messages[0].content, /acolhedora/);
-    assert.match(opts.messages[0].content, /bom humor leve/);
-    assert.match(opts.messages[0].content, /uma pergunta por vez/);
-    return { response: "Olá! Estou funcionando sim. Posso organizar o trabalho, explicar a ferramenta ou ajudar com um cliente quando você jogar os dados no Novo chat." };
+    assert.match(opts.messages[0].content, /caloroso/);
+    assert.match(opts.messages[0].content, /Humor leve/);
+    assert.match(opts.messages[0].content, /Uma pergunta por vez/);
+    return { response: "Tô funcionando sim, Cadinho. Pode mandar." };
   }};
   let r = await worker.fetch(req("/api/general-message", { text: "olá, você está funcionando?" }), env);
   let j = await r.json();
   assert.equal(r.status, 200, JSON.stringify(j));
-  assert.match(j.reply, /Estou funcionando sim/);
+  assert.match(j.reply, /Tô funcionando sim/);
   assert.doesNotMatch(j.reply, /Não localizado nas fontes atuais/);
   assert.equal(j.mode, "conversation-ai");
   assert.ok(j.aiUsage?.model);
@@ -236,7 +236,7 @@ test("Assistente geral conversa com base vazia e só bloqueia regra dinâmica", 
 
   r = await worker.fetch(req("/api/general-message", { text: "me ajuda a organizar minhas tarefas de hoje" }), env);
   j = await r.json();
-  assert.match(j.reply, /Estou funcionando sim|organizar/);
+  assert.match(j.reply, /Tô funcionando sim|organizar/);
   assert.doesNotMatch(j.reply, /Não localizado nas fontes atuais/);
 
   const beforeModels = models.length;
@@ -258,7 +258,7 @@ test("Assistente geral: falha/quota da IA usa fallback conversacional claro", as
   let j = await r.json();
   assert.equal(r.status, 200, JSON.stringify(j));
   assert.equal(j.mode, "conversation-fallback");
-  assert.match(j.reply, /Michelangelo/);
+  assert.match(j.reply, /Tô funcionando sim/);
   assert.doesNotMatch(j.reply, /Não localizado nas fontes atuais|consultei a base/i);
 
   r = await worker.fetch(req("/api/general-message", { text: "como usar a ferramenta?" }), env);

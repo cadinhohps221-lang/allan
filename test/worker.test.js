@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import worker from "../src/index.js";
+import worker, { PERSONALITY } from "../src/index.js";
 import { HTML } from "../src/ui.js";
 import { emptyClient } from "../src/logic.js";
 
@@ -77,6 +77,16 @@ test("script da tela compila (regressão: regex de PDF quebrava todos os botões
   assert.match(script,/async function voiceTurn\(text\)\{\s*if\(voiceBusy\)return;voiceBusy=true;/);
   assert.equal((script.match(/speechSynthesis\.speak\(/g)||[]).length,1);
   assert.doesNotMatch(script,/u\.onend=\(\)=>\{if\(voiceActive\)voiceListen\(\);\};/);
+  // Personalidade tipo Ludo + voz pt-BR natural, sem frase corporativa
+  assert.match(PERSONALITY,/parecido com o Ludo/);
+  assert.match(PERSONALITY,/Boa, Cadinho\. E aí, o que pegou\?/);
+  assert.match(PERSONALITY,/Nunca diga:/);
+  assert.match(script,/function voicePick\(\)/);
+  assert.match(script,/getVoices\(\)/);
+  assert.match(script,/natural\|neural\|online/);
+  assert.match(script,/u\.rate=0\.98;u\.pitch=0\.95/);
+  assert.match(script,/setTimeout\(speakNext,130\)/);
+  assert.match(script,/split\("Fontes da base:"\)/);
 });
 
 test("sem binding DB: erro claro com instruções, sem fingir que salvou",async()=>{
@@ -317,14 +327,14 @@ test("Novo chat: saudação/pergunta geral não cria nem correlaciona cliente em
 
   let j=await send({text:"olá"});
   assert.equal(j.clientId,null); assert.equal(j.general,true);
-  assert.match(j.reply,/Olá!/);
+  assert.match(j.reply,/Boa\. Sou o Michelangelo/);
   assert.doesNotMatch(j.reply,/Pendências|Situação atual/);
   assert.equal((await clients()).length,1);
   assert.equal(env.DB._tables.messages.length,0);
 
   j=await send({text:"olá, você está funcionando?"});
   assert.equal(j.clientId,null); assert.equal(j.general,true);
-  assert.match(j.reply,/Michelangelo/);
+  assert.match(j.reply,/Tô funcionando sim/);
   assert.doesNotMatch(j.reply,/Não localizado nas fontes atuais|Pendências|Situação atual/);
   assert.equal((await clients()).length,1);
   assert.equal(env.DB._tables.messages.length,0);

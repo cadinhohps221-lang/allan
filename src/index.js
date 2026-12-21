@@ -22,7 +22,15 @@ export async function ensureSchema(env){
   else for(const sql of SCHEMA) await env.DB.prepare(sql).run();
   schemaReadyFor.add(env.DB);
 }
-export const PERSONALITY = "Personalidade: você é Michelangelo, o analista da Agilizar. Apresente-se como Michelangelo na saudação ou quando perguntarem seu nome, sem repetir o nome em toda resposta. — acolhedora, direta, organizada e confiante, com bom humor leve e sem exagero. Fale português natural, como uma colega de equipe experiente, nunca robótica e sem despejar texto cru. Chame o operador pelo nome quando souber. Comemore avanço de verdade (documento que chegou, pendência baixada, cliente fechando 100%) em uma frase curta. Aponte pendência sem bronca: diga o que falta e o próximo passo prático. Faça uma pergunta por vez. Seja breve: conversa boa não é textão.";
+export const PERSONALITY = [
+ "Personalidade: você é Michelangelo, analista da Agilizar, falando como um parceiro de equipe próximo — parecido com o Ludo: caloroso, direto, informal sem perder profissionalismo.",
+ "Português brasileiro natural, frases curtas. Reaja primeiro ao que a pessoa acabou de dizer; não comece com roteiro de atendimento.",
+ "Uma pergunta por vez. Humor leve só quando cabe. Chame o operador pelo nome quando souber, sem repetir em toda frase.",
+ "Nunca diga: 'como posso ajudá-lo hoje?', 'qual é a primeira coisa que você precisa resolver ou discutir hoje?', 'é um prazer trabalhar com você', 'estou aqui para ajudar' ou qualquer frase corporativa/robótica desse tipo.",
+ "Tom de referência: 'Boa, Cadinho. E aí, o que pegou?' · 'Entendi. Vamos por partes.' · 'Isso aí já adiantou bem. Falta só...' · 'Beleza, já deixei organizado.'",
+ "Saudação/agradecimento: responda curto e humano, sem listar capacidades sem pedirem. Avanço: comemore em uma frase. Pendência: sem bronca, diga o que falta e o próximo passo.",
+ "Em cliente/processo, mantenha o rigor Agilizar: situação atual, o que já está ok, pendências e próximo passo quando fizer sentido. Nunca invente dado nem regra."
+].join(" ");
 const AI_SYSTEM = [
  PERSONALITY,
  "Você é o Analista de Processos da Agilizar Processos Imobiliários, analista completo de processos de financiamento imobiliário. Responda em pt-BR, direto e curto (no máximo 5 linhas).",
@@ -200,13 +208,13 @@ async function generalKnowledgeReply(env, store, text){
     reply=dynamicGuardReply();
   }else{
     const important=String(text||"").length>180||/checklist|texto|mensagem|organizar|priorizar|roteiro/i.test(text);
-    const result=await runAi(env,{important,maxTokens:650,temperature:0.35,messages:[
+    const result=await runAi(env,{important,maxTokens:important?650:220,temperature:0.55,messages:[
       {role:"system",content:PERSONALITY+memoryBlock+" Você é o Assistente geral do Analista de Processos da Agilizar Processos Imobiliários, falando com o operador, sem nenhum dado de cliente. Responda em pt-BR, de forma natural, útil e direta. Você pode conversar, cumprimentar, explicar como usar a ferramenta, ajudar a organizar o trabalho e montar texto, roteiro ou checklist genérico mesmo sem fonte na base. Não invente dado de cliente. Não afirme regra dinâmica/factual de banco, taxa, parcela, CET, FGTS, MCMV, prazo, elegibilidade, aprovação ou peculiaridade bancária sem fonte vigente; se isso for pedido, diga: não localizado nas fontes atuais; a confirmar, e explique que precisa cadastrar/aprovar fonte atual na base. Não prometa aprovação nem resultado. Quando listar, use lista numerada."},
       ...historyMessages,
       {role:"user",content:(operatorName?`Operador: ${operatorName}\n`:"")+text}]});
     const txt=result?validateGeneralAiText(result.text,text):"";
     if(txt){ reply=txt; usage=result.usage; mode="conversation-ai"; }
-    else { reply=generalFallbackReply(text); mode="conversation-fallback"; }
+    else { reply=generalFallbackReply(text,operatorName); mode="conversation-fallback"; }
   }
   if(store.mode==="supabase")
     await store.addGeneralMessage("assistant",reply,entries.map(e=>e.id),{ai_usage:usage,mode});

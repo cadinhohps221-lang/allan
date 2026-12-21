@@ -370,15 +370,15 @@ export function parseMemoryCommand(text){
   if(/^esquece|^esqueca/.test(n)) return {action:"forget",match:""};
   return null;
 }
-export function generalFallbackReply(text){
+export function generalFallbackReply(text,operatorName=""){
   const n=norm(text).trim();
+  if(/^(obrigado|obrigada|valeu|perfeito|entendi|beleza|show)\b/.test(n))
+    return operatorName?`Boa, ${operatorName}. Tamo junto.`:"Boa. Tamo junto.";
   if(/\b(esta|ta) funcionando\b/.test(n)||isGreeting(text)||/^(ola|oi|opa|alo|bom dia|boa tarde|boa noite|e ai)\b/.test(n)){
-    return ["Olá! Sou o Michelangelo, seu analista aqui na Agilizar. Estou por aqui e funcionando sim — pode deixar comigo.",
-      "Posso ajudar de três jeitos:",
-      "1. Conversar e organizar o trabalho com você aqui no Assistente geral.",
-      "2. Receber texto ou documento de um cliente no Novo chat, correlacionar sem duplicar e atualizar a triagem.",
-      "3. Consultar a base de conhecimento quando a dúvida for regra de banco, FGTS, taxa ou MCMV.",
-      "O que você quer fazer agora?"].join("\n");
+    const quem=operatorName?`, ${operatorName}`:"";
+    return /\b(esta|ta) funcionando\b/.test(n)
+      ? `Tô funcionando sim${quem}. Pode mandar.`
+      : `Boa${quem}. Sou o Michelangelo. E aí, o que pegou?`;
   }
   if(/\bcomo (usar|uso|funciona|comeco|comecar)\b|\bo que voce faz\b|\bpara que serve\b/.test(n)){
     return ["Funciona assim:",
@@ -408,12 +408,7 @@ export function generalFallbackReply(text){
   if(/\b(texto|mensagem|escrever|montar|preparar|revisar)\b/.test(n)){
     return "Consigo ajudar a montar ou revisar o texto. Me diga para quem é, o objetivo e os pontos que não podem faltar; eu devolvo uma versão pronta para você conferir, sem inventar dado de cliente nem regra de banco.";
   }
-  if(/^(obrigado|obrigada|valeu|perfeito|entendi|beleza|show)\b/.test(n))
-    return "Por nada. Quando quiser, jogue um cliente/documento no Novo chat ou continue conversando comigo aqui.";
-  return ["Estou aqui e consigo conversar com você mesmo sem regra cadastrada na base.",
-    "Posso ajudar a organizar o trabalho, explicar como usar a ferramenta, montar texto/checklist genérico ou preparar uma consulta.",
-    "Se a dúvida for regra dinâmica de banco, taxa, parcela, FGTS ou MCMV, aí eu preciso de fonte vigente aprovada para não inventar.",
-    "Me diga o que você quer resolver agora."].join("\n");
+  return "Entendi. Vamos por partes: me conta o caso do seu jeito que eu organizo daqui.";
 }
 export function dynamicGuardReply({includeApply=true}={}){
   const lines=["Não localizado nas fontes atuais da base de conhecimento; a confirmar.",
@@ -427,6 +422,7 @@ export function validateGeneralAiText(txt, sourceText=""){
   let t=String(txt||"").replace(/\[object Object\]/g,"").trim().replace(/^#{1,6}\s*/gm,"");
   if(!t) return "";
   if(/aprov\w* garantid|garanto|prometo|com certeza (vai|sera) aprov|taxa garantida/.test(norm(t))) return "";
+  if(/como posso ajuda|primeira coisa que voce precisa (resolver|discutir)|prazer trabalhar com voce|estou aqui para ajudar|como posso ser util|em que posso ajudar/.test(norm(t))) return "";
   const source=norm(sourceText);
   for(const m of t.matchAll(/\d+[.,]\d+\s*%/g)) if(!source.includes(norm(m[0]))) return "";
   for(const m of t.matchAll(/r\$\s*[\d.]+/gi)) if(!source.includes(norm(m[0]))) return "";
@@ -563,6 +559,7 @@ export function validateAiText(txt, data){
   let t=String(txt||"").replace(/\[object Object\]/g,"").trim().replace(/^#{1,6}\s*/gm,"");
   if(!t) return "";
   if(/aprov\w* garantid|garanto|prometo|com certeza (vai|sera) aprov|taxa garantida/.test(norm(t))) return "";
+  if(/como posso ajuda|primeira coisa que voce precisa (resolver|discutir)|prazer trabalhar com voce|estou aqui para ajudar|como posso ser util|em que posso ajudar/.test(norm(t))) return "";
   if(/\d+[.,]\d+\s*%/.test(t)) return ""; // taxa percentual nunca vem da IA sem fonte
   const allowed=new Set([data?.renda,data?.valorImovel,data?.entrada,data?.fgts].filter(Boolean).map(v=>String(Number(v))));
   for(const m of t.matchAll(/r\$\s*([\d.]+)/gi)){

@@ -53,7 +53,7 @@ test("ficha CRM CB e mensagem WhatsApp em lista numerada, sem inventar",()=>{
 });
 
 import { detectIntent, isDynamicQuestion, dynamicAnswer, analystReply, clientsOverview,
-  divergences, nextQuestion, validateAiText, phaseOf, isGreeting, isGeneralKnowledgeQuestion, classifyContext, isConversationalGeneral, generalFallbackReply } from "../src/logic.js";
+  divergences, nextQuestion, validateAiText, phaseOf, isGreeting, isGeneralKnowledgeQuestion, classifyContext, isConversationalGeneral, generalFallbackReply, validateGeneralAiText } from "../src/logic.js";
 
 test("intenção: status, ficha, WhatsApp, lista e regra dinâmica",()=>{
   assert.equal(detectIntent("como está a Juliana?"),"status");
@@ -76,8 +76,12 @@ test("intenção: status, ficha, WhatsApp, lista e regra dinâmica",()=>{
   assert.ok(isConversationalGeneral("olá, você está funcionando?"));
   assert.equal(classifyContext({text:"olá, você está funcionando?",fields:extract("olá, você está funcionando?")}).context,"general");
   assert.ok(isConversationalGeneral("me ajuda a organizar minhas tarefas"));
-  assert.match(generalFallbackReply("olá, você está funcionando?"),/Michelangelo/);
-  assert.doesNotMatch(generalFallbackReply("olá, você está funcionando?"),/Não localizado nas fontes atuais/);
+  assert.match(generalFallbackReply("olá","Cadinho"),/Boa, Cadinho\. Sou o Michelangelo\. E aí, o que pegou\?/);
+  assert.match(generalFallbackReply("você está funcionando?","Cadinho"),/Tô funcionando sim, Cadinho/);
+  assert.equal(generalFallbackReply("obrigado","Cadinho"),"Boa, Cadinho. Tamo junto.");
+  assert.doesNotMatch(generalFallbackReply("olá, você está funcionando?"),/Não localizado nas fontes atuais|como posso ajud|primeira coisa|prazer trabalhar/i);
+  assert.equal(validateGeneralAiText("Qual é a primeira coisa que você precisa resolver ou discutir hoje?"),"");
+  assert.equal(validateGeneralAiText("É um prazer trabalhar com você."),"");
   assert.equal(classifyContext({text:"como usar o fgts",fields:extract("como usar o fgts")}).context,"general");
   assert.equal(classifyContext({text:"Cliente Ana Silva Teste, telefone (81) 93333-3333",
     fields:extract("Cliente Ana Silva Teste, telefone (81) 93333-3333")}).context,"client");
