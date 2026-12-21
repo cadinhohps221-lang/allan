@@ -59,7 +59,7 @@ test("script da tela compila (regressão: regex de PDF quebrava todos os botões
   assert.match(script,/async function openGeneral\(\)\{\s*generalMode=true;current=null;setGeneralHeader\(\);/);
   assert.match(script,/function setGeneralHeader\(\)\{\$\("title"\)\.textContent="Assistente geral";\$\("contextSeal"\)\.textContent="";\$\("contextSeal"\)\.style\.display="none"/);
   assert.match(script,/showContextSeal\("Cliente: "\+\(c\.data\.nome/);
-  for(const marker of ["triagePanel","emptyChat","suggestions","fileChip","SpeechRecognition","copyMessage","revealReply","Base de conhecimento","CLIENTES RECENTES","needsContextConfirmation","confirmContext","É pergunta geral","É de um cliente","contextSeal"]) assert.match(HTML,new RegExp(marker));
+  for(const marker of ["Ligar para o Michelangelo","voiceCall","SpeechRecognition","speechSynthesis","Ouvindo","Microfone negado","Mensagem para Michelangelo","triagePanel","emptyChat","suggestions","fileChip","SpeechRecognition","copyMessage","revealReply","Base de conhecimento","CLIENTES RECENTES","needsContextConfirmation","confirmContext","É pergunta geral","É de um cliente","contextSeal"]) assert.match(HTML,new RegExp(marker));
 });
 
 test("sem binding DB: erro claro com instruções, sem fingir que salvou",async()=>{
