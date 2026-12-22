@@ -9,6 +9,7 @@ const operatorAllan = { id: "op-2", name: "Allan", email: "allan@exemplo.com", r
 function fakeSupabase({knowledgeRows=null}={}) {
   const calls = [];
   const memories = [];
+  const documents = [];
   const client = { id: "client-1", legacy_id: 2, name: "Juliana Teste Pereira",
     triage_data: { ...emptyClient(), nome: "Juliana Teste Pereira" }, progress: 5, updated_at: "2026-12-21T00:00:00Z" };
   const fetch = async (url, opts = {}) => {
@@ -28,7 +29,8 @@ function fakeSupabase({knowledgeRows=null}={}) {
     if (url.includes("/rest/v1/pendencies?") && (!opts.method || opts.method === "GET")) return json([]);
     if (url.includes("/rest/v1/messages") && opts.method === "POST") {
       const body = JSON.parse(opts.body);
-      return json([{ id: "msg-" + calls.length, ...body }]);
+      const rows = Array.isArray(body) ? body : [body];
+      return json(rows.map((row, i) => ({ id: "msg-" + calls.length + "-" + i, ...row })));
     }
     if (url.includes("/rest/v1/messages?")) return json([]);
     if (url.includes("/storage/v1/object/client-documents/client-1/")) {
@@ -36,16 +38,17 @@ function fakeSupabase({knowledgeRows=null}={}) {
       return new Response("pdf-original", { headers: { "content-type": "application/pdf" } });
     }
     if (url.includes("/rest/v1/documents?") && (!opts.method || opts.method === "GET")) {
-      if (url.includes("sha256=eq.")) return json([]);
-      if (url.includes("requirement_code=eq.")) return json([]);
       if (url.includes("id=eq.doc-1")) return json([{ id: "doc-1", client_id: "client-1",
         original_name: "04-comprovantes-renda.pdf", mime_type: "application/pdf",
         storage_path: "client-1/doc-1-04-comprovantes-renda.pdf" }]);
-      return json([]);
+      return json(documents);
     }
     if (url.endsWith("/rest/v1/documents") && opts.method === "POST") {
       const body = JSON.parse(opts.body);
-      return json([{ id: "doc-1", ...body }]);
+      const rows = Array.isArray(body) ? body : [body];
+      const inserted = rows.map((row, i) => ({ id: "doc-" + (documents.length + i + 1), ...row }));
+      documents.push(...inserted);
+      return json(inserted);
     }
     if (url.includes("/rest/v1/rpc/match_knowledge")) return json([]);
     if (url.endsWith("/rest/v1/knowledge_entries") && opts.method === "POST")
@@ -159,7 +162,7 @@ test("Supabase: upload original fica vinculado ao cliente e download é do mesmo
   const upload = calls.find(c => c.url.includes("/storage/v1/object/client-documents/client-1/") && c.opts.method === "POST");
   assert.ok(upload);
   const docInsert = calls.find(c => c.url.endsWith("/rest/v1/documents") && c.opts.method === "POST");
-  const doc = JSON.parse(docInsert.opts.body);
+  const doc = JSON.parse(docInsert.opts.body)[0];
   assert.equal(doc.client_id, "client-1");
   assert.equal(doc.uploaded_by, "op-1");
   assert.equal(doc.uploaded_by_name, "Cadinho");
@@ -191,6 +194,34 @@ test("Supabase: upload original fica vinculado ao cliente e download é do mesmo
   assert.match((await r.json()).error, /Arquivo original ausente/);
   assert.ok(!calls.slice(before).some(c =>
     c.url.endsWith("/rest/v1/documents") && c.opts.method === "POST"));
+});
+
+test("7 PDFs de uma vez: poucas subrequests e reenvio não duplica documentos", async () => {
+  const { env, calls } = fakeSupabase();
+  const names = ["01-identificacao-cpf.pdf","02-comprovante-residencia.pdf",
+    "03-certidao-estado-civil.pdf","04-comprovantes-renda.pdf","05-ctps-fgts.pdf",
+    "06-imovel-matricula-vendedor.pdf","07-origem-confirmada.pdf"];
+  const files = names.map((name, i) => ({ name, mime: "application/pdf", size: 20,
+    text: "Bruno Teste Ficticio documento " + name,
+    dataBase64: Buffer.from("pdf-ficticio-" + i).toString("base64") }));
+  let before = calls.length;
+  let r = await worker.fetch(req("/api/message", { clientId: "client-1", text: "", files }), env);
+  let j = await r.json(); assert.equal(r.status, 200, JSON.stringify(j));
+  const firstCalls = calls.slice(before);
+  assert.ok(firstCalls.length <= 22, "subrequests=" + firstCalls.length);
+  assert.equal(firstCalls.filter(c => c.url.includes("/storage/v1/object/") && c.opts.method === "POST").length, 7);
+  assert.equal(firstCalls.filter(c => c.url.endsWith("/rest/v1/documents") && c.opts.method === "POST").length, 1);
+  assert.equal(JSON.parse(firstCalls.find(c => c.url.endsWith("/rest/v1/documents")).opts.body).length, 7);
+  assert.equal(firstCalls.filter(c => c.url.endsWith("/rest/v1/history")).length, 2); // documentos em lote + triagem
+  // Reenvio idêntico (retry): nenhum upload/insert novo, cliente não duplica.
+  before = calls.length;
+  r = await worker.fetch(req("/api/message", { clientId: "client-1", text: "", files }), env);
+  j = await r.json(); assert.equal(r.status, 200, JSON.stringify(j));
+  assert.match(j.reply, /não dupliquei/);
+  const retryCalls = calls.slice(before);
+  assert.equal(retryCalls.filter(c => c.url.includes("/storage/v1/object/")).length, 0);
+  assert.equal(retryCalls.filter(c => c.url.endsWith("/rest/v1/documents") && c.opts.method === "POST").length, 0);
+  assert.equal(retryCalls.filter(c => c.url.endsWith("/rest/v1/clients") && c.opts.method === "POST").length, 0);
 });
 
 test("chat geral usa base de conhecimento sem contexto de cliente", async () => {

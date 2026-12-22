@@ -142,13 +142,13 @@ export class SupabaseStore {
     const existing = await this.request(this.rest("pendencies",
       `client_id=eq.${clientId}&status=eq.aberta&select=id,code,title`));
     const wantedCodes = new Set(wanted.map(x => x.code));
-    for (const row of existing) {
-      if (!wantedCodes.has(row.code)) {
-        await this.request(this.rest("pendencies", `id=eq.${row.id}`), {
-          method: "PATCH", headers: { Prefer: "return=minimal" },
-          body: { status: "resolvida", resolved_by: this.operator.id, resolved_at: new Date().toISOString() },
-        });
-      }
+    const resolvedIds = existing.filter(row => !wantedCodes.has(row.code)).map(row => row.id);
+    if (resolvedIds.length) {
+      // Uma única subrequest para baixar todas as pendências resolvidas.
+      await this.request(this.rest("pendencies", `id=in.(${resolvedIds.join(",")})`), {
+        method: "PATCH", headers: { Prefer: "return=minimal" },
+        body: { status: "resolvida", resolved_by: this.operator.id, resolved_at: new Date().toISOString() },
+      });
     }
     const existingCodes = new Set(existing.map(x => x.code));
     const inserts = wanted.filter(x => !existingCodes.has(x.code))
@@ -198,9 +198,17 @@ export class SupabaseStore {
     return rows[0];
   }
   async recordExchange(clientId, operatorName, userText, reply) {
-    const user = await this.insertMessage(clientId, "user", userText, operatorName);
-    await this.insertMessage(clientId, "assistant", reply, "");
-    return user.id;
+    const rows = await this.request(this.rest("messages"), {
+      method: "POST", headers: { Prefer: "return=representation" },
+      body: [
+        { client_id: clientId, operator_id: this.operator.id, role: "user",
+          operator_name: operatorName || this.operator.name || this.operator.email,
+          channel: "chat", text: userText },
+        { client_id: clientId, operator_id: null, role: "assistant",
+          operator_name: "", channel: "chat", text: reply },
+      ],
+    });
+    return rows[0].id;
   }
   async messages(clientId) {
     this.require("clients.view");
@@ -234,91 +242,108 @@ export class SupabaseStore {
   }
   async saveAttachments(target, messageId, files) {
     this.require("documents.upload");
-    const notes = [];
+    // Prepara tudo localmente antes de qualquer escrita: se um arquivo
+    // estiver inválido, nada é salvo pela metade.
+    const prepared = [];
     for (const f of files) {
-      const type = classifyDoc(f.name, f.text || "");
-      const requirement = REQUIREMENT_BY_DOC[type] || null;
-      let bytes = null, sha = null, storagePath = null, duplicateOf = null, version = 1;
-      // Todo documento incluído precisa do arquivo original. Sem bytes,
-      // falha fechado em vez de criar registro "pendente" sem original.
       if (!f.dataBase64) throw new HttpError(400,
         `Arquivo original ausente: ${f.name || "documento"}. Anexe o arquivo novamente.`);
-      if (f.dataBase64) {
-        bytes = decodeBase64(f.dataBase64);
-        if (bytes.length > 25 * 1024 * 1024) throw new HttpError(413, `Arquivo muito grande: ${f.name}`);
-        sha = await sha256Hex(bytes);
-        const same = await this.request(this.rest("documents",
-          `client_id=eq.${target.id}&sha256=eq.${sha}&deleted_at=is.null&select=id,version&order=uploaded_at.asc`));
-        if (same?.length) duplicateOf = same[0].id;
-        const prior = requirement ? await this.request(this.rest("documents",
-          `client_id=eq.${target.id}&requirement_code=eq.${requirement}&deleted_at=is.null&select=id`)) : [];
-        version = (prior?.length || 0) + 1;
-        const docId = crypto.randomUUID();
-        storagePath = `${target.id}/${docId}-${safeName(f.name)}`;
+      const bytes = decodeBase64(f.dataBase64);
+      if (bytes.length > 25 * 1024 * 1024) throw new HttpError(413, `Arquivo muito grande: ${f.name}`);
+      const type = classifyDoc(f.name, f.text || "");
+      prepared.push({ f, bytes, type, requirement: REQUIREMENT_BY_DOC[type] || null,
+        sha: await sha256Hex(bytes) });
+    }
+    // Duas leituras no total (não duas por arquivo): documentos existentes
+    // para idempotência/versão e pendências abertas para baixar.
+    const [existingDocs, openPendencies] = await Promise.all([
+      this.request(this.rest("documents",
+        `client_id=eq.${target.id}&deleted_at=is.null&select=id,sha256,requirement_code,version,uploaded_at&order=uploaded_at.asc`)),
+      this.request(this.rest("pendencies",
+        `client_id=eq.${target.id}&status=eq.aberta&select=id,code`)),
+    ]);
+    const bySha = new Map((existingDocs || []).filter(d => d.sha256).map(d => [d.sha256, d]));
+    const versionByRequirement = new Map();
+    for (const d of existingDocs || []) if (d.requirement_code)
+      versionByRequirement.set(d.requirement_code, (versionByRequirement.get(d.requirement_code) || 0) + 1);
+    const openByCode = new Map((openPendencies || []).map(p => [p.code, p.id]));
+    const uploadedByName = this.requestedOperator && this.operator.name &&
+        this.requestedOperator.toLowerCase() !== this.operator.name.toLowerCase()
+      ? `${this.requestedOperator} (${this.operator.name})`
+      : this.operator.name || this.operator.email;
+    const notes = [], rowsToInsert = [], uploadedPaths = [];
+    try {
+      for (const item of prepared) {
+        const { f, bytes, type, requirement, sha } = item;
+        const title = target.data.docs.find(d => d.id === type)?.title || type;
+        if (bySha.has(sha)) {
+          // Idempotente: mesmo arquivo já guardado neste cliente não sobe
+          // de novo nem cria documento duplicado num reenvio.
+          notes.push(`${f.name}: já estava guardado neste cliente como “${title || "documento"}”; não dupliquei.`);
+          continue;
+        }
+        const version = requirement ? (versionByRequirement.get(requirement) || 0) + 1 : 1;
+        if (requirement) versionByRequirement.set(requirement, version);
+        const resolvedPendencyId = requirement ? openByCode.get(requirement) || null : null;
+        if (resolvedPendencyId) openByCode.delete(requirement);
+        const pendencyResolution = !requirement ? "tipo_nao_classificado"
+          : resolvedPendencyId ? "pendencia_baixada" : "sem_pendencia_aberta_para_requisito";
+        const pendencyReason = !requirement
+          ? "Tipo não identificado com segurança; nenhuma pendência foi baixada."
+          : resolvedPendencyId
+            ? "Documento vinculado à pendência aberta correspondente."
+            : "Não havia pendência aberta para este requisito no momento do upload (já resolvida ou triagem completa); nenhuma pendência nova foi baixada.";
+        const storagePath = `${target.id}/${crypto.randomUUID()}-${safeName(f.name)}`;
         await this.request(`/storage/v1/object/client-documents/${storagePath.split("/").map(encodeURIComponent).join("/")}`, {
           method: "POST", raw: true, body: bytes,
           headers: { "content-type": f.mime || "application/octet-stream", "x-upsert": "false" },
         });
-      }
-      let resolvedPendencyId = null;
-      if (requirement) {
-        const open = await this.request(this.rest("pendencies",
-          `client_id=eq.${target.id}&code=eq.${requirement}&status=eq.aberta&select=id&limit=1`));
-        resolvedPendencyId = open?.[0]?.id || null;
-      }
-      const pendencyResolution = !requirement
-        ? "tipo_nao_classificado"
-        : resolvedPendencyId ? "pendencia_baixada" : "sem_pendencia_aberta_para_requisito";
-      const pendencyReason = !requirement
-        ? "Tipo não identificado com segurança; nenhuma pendência foi baixada."
-        : resolvedPendencyId
-          ? "Documento vinculado à pendência aberta correspondente."
-          : "Não havia pendência aberta para este requisito no momento do upload (já resolvida ou triagem completa); nenhuma pendência nova foi baixada.";
-      const uploadedByName = this.requestedOperator &&
-          this.operator.name &&
-          this.requestedOperator.toLowerCase() !== this.operator.name.toLowerCase()
-        ? `${this.requestedOperator} (${this.operator.name})`
-        : this.operator.name || this.operator.email;
-      let rows;
-      try {
-        rows = await this.request(this.rest("documents"), {
-        method: "POST", headers: { Prefer: "return=representation" },
-        body: {
+        uploadedPaths.push(storagePath);
+        bySha.set(sha, { id: null });
+        rowsToInsert.push({
           client_id: target.id, message_id: messageId, requirement_code: requirement,
           resolved_pendency_id: resolvedPendencyId, doc_type: type || "nao_classificado",
-          classification: type || "", status: storagePath ? "recebido" : "pendente",
+          classification: type || "", status: "recebido",
           storage_bucket: "client-documents", storage_path: storagePath,
-          original_name: String(f.name || "documento"), organized_name: storagePath ? safeName(f.name) : null,
-          mime_type: String(f.mime || ""), size_bytes: bytes?.length || +f.size || 0, sha256: sha,
+          original_name: String(f.name || "documento"), organized_name: safeName(f.name),
+          mime_type: String(f.mime || ""), size_bytes: bytes.length, sha256: sha,
           extracted_text: String(f.text || "").slice(0, 30000),
           uploaded_by: this.operator.id, uploaded_by_name: uploadedByName,
-          version, duplicate_of_document_id: duplicateOf,
-          metadata: { original_stored: !!storagePath, duplicate: !!duplicateOf,
+          version, duplicate_of_document_id: null,
+          metadata: { original_stored: true, duplicate: false,
             requirement_code: requirement,
             pendency_resolution: pendencyResolution,
             pendency_resolution_reason: pendencyReason },
-        },
         });
-      } catch (e) {
-        // Não deixa arquivo órfão no bucket se o registro no banco falhar.
-        if (storagePath) {
-          try {
-            await this.request(`/storage/v1/object/client-documents/${storagePath.split("/").map(encodeURIComponent).join("/")}`,
-              { method: "DELETE", raw: true });
-          } catch { /* mantém o erro original do registro */ }
-        }
-        throw e;
+        notes.push(type
+          ? `${f.name}: identificado como “${title}”, original guardado no cliente, ${resolvedPendencyId ? "pendência baixada" : "sem pendência aberta para baixar neste requisito"}.`
+          : `${f.name}: original guardado no cliente, mas tipo não identificado com segurança; pendência mantida para conferência.`);
       }
-      const doc = rows[0];
-      await this.history("document.uploaded", target.id,
-        { document_id: doc.id, doc_type: doc.doc_type, requirement_code: requirement,
-          duplicate_of: duplicateOf, original_stored: !!storagePath }, "document", doc.id);
-      if (type) {
-        const item = target.data.docs.find(d => d.id === type);
-        notes.push(`${f.name}: identificado como “${item?.title || type}”, original guardado no cliente${duplicateOf ? " (duplicidade reconhecida)" : ""}, ${resolvedPendencyId ? "pendência baixada" : "sem pendência aberta para baixar neste requisito"}.`);
-      } else {
-        notes.push(`${f.name}: original guardado no cliente, mas tipo não identificado com segurança; pendência mantida para conferência.`);
+      if (rowsToInsert.length) {
+        // Um insert em lote para todos os documentos e um para o histórico.
+        const inserted = await this.request(this.rest("documents"), {
+          method: "POST", headers: { Prefer: "return=representation" }, body: rowsToInsert,
+        });
+        try {
+          await this.request(this.rest("history"), {
+            method: "POST", headers: { Prefer: "return=minimal" },
+            body: inserted.map(doc => ({ client_id: target.id, operator_id: this.operator.id,
+              action: "document.uploaded", entity_type: "document", entity_id: doc.id,
+              details: { document_id: doc.id, doc_type: doc.doc_type,
+                requirement_code: doc.requirement_code, duplicate_of: null,
+                original_stored: true } })),
+          });
+        } catch { /* auditoria não desfaz documento já guardado */ }
       }
+    } catch (e) {
+      // Sem órfãos no bucket se qualquer etapa do lote falhar.
+      for (const storagePath of uploadedPaths) {
+        try {
+          await this.request(`/storage/v1/object/client-documents/${storagePath.split("/").map(encodeURIComponent).join("/")}`,
+            { method: "DELETE", raw: true });
+        } catch { /* mantém o erro original */ }
+      }
+      throw e;
     }
     return notes;
   }

@@ -408,7 +408,7 @@ const worker = {
         const intent=detectIntent(text,files.length>0,
           currentClient&&!isGenericClientName(currentClient.data.nome)?currentClient.data.nome:"");
         const inNewChat=!body.clientId||!currentClient||isGenericClientName(currentClient.data.nome);
-        const pendingNameEarly=parseOnlyName(body.pendingNewClientName||"")||await store.getPendingName(body);
+        const pendingNameEarly=files.length?"":parseOnlyName(body.pendingNewClientName||"")||await store.getPendingName(body);
         const answerEarly=!files.length?confirmationAnswer(text):"";
         const contextDecision=classifyContext({text,fields,hasFiles:files.length>0,
           currentClientName:currentClient?.data?.nome||"",contextChoice:body.contextChoice||""});
@@ -587,7 +587,7 @@ const worker = {
         const onlyName=!files.length&&intent==="info"&&Object.keys(fields).every(k=>k==="nome")&&
           contextDecision.context!=="general"&&!isGreeting(text)&&!isConversationalGeneral(text)
           ?parseOnlyName(text):"";
-        const pendingName=parseOnlyName(body.pendingNewClientName||"")||await store.getPendingName(body);
+        const pendingName=files.length?"":parseOnlyName(body.pendingNewClientName||"")||await store.getPendingName(body);
         const answer=!files.length?confirmationAnswer(text):"";
         const createNamedClient=async name=>{
           const data={...emptyClient(),nome:name};
@@ -733,7 +733,9 @@ const worker = {
           for(const d of target.data.docs) if(norm(text).includes(norm(d.title).split(" ")[0])) d.done=true;
         }
         if(applied||files.length) await store.saveClient(target.id,target.data);
-        const history=await store.recentHistory(target.id);
+        // Upload de documentos responde deterministicamente: sem gastar
+        // subrequests com histórico + IA (cota e limite do Worker).
+        const history=files.length?[]:await store.recentHistory(target.id);
         let reply;
         if(intent==="dynamic"){
           // Só o guard + próximo passo, sem cartão completo do cliente.
@@ -745,7 +747,7 @@ const worker = {
         } else {
           reply=analystReply({data:target.data,action:consultOnly?"":action,fileNotes,divs:consultOnly?[]:divs});
         }
-        reply=await aiReply(env,{question:text,deterministic:reply,data:target.data,history,clients,intent,operator:operatorName||body.operator||""});
+        if(!files.length) reply=await aiReply(env,{question:text,deterministic:reply,data:target.data,history,clients,intent,operator:operatorName||body.operator||""});
         await store.insertMessage(target.id,"assistant",reply,"");
         return json({clientId:target.id,context:"client",contextLabel:"Cliente: "+(target.data.nome||"Sem nome"),reply,
           spokenReply:shortSpokenReply(reply,text)});
