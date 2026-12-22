@@ -217,7 +217,7 @@ async function generalKnowledgeReply(env, store, text){
   const structured=structuredKnowledgeReply(entries,parsed);
   if(parsed.asksSource){
     const used=structured?.used||entries.slice(0,1);
-    reply=used.length?`A fonte é: ${used.map(e=>e.source_name||e.title).join("; ")}.`:
+    reply=used.length?`A fonte é: ${[...new Set(used.map(e=>e.source_name||e.title))].join("; ")}.`:
       "Não localizado nas fontes atuais; a confirmar.";
     if(store.mode==="supabase") await store.addGeneralMessage("assistant",reply,used.map(e=>e.id),{mode:"source"});
     return {reply,entries:[],usage:null,mode:"source",canUseAsOrientation:false,spokenReply:reply};
