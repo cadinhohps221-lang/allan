@@ -81,7 +81,7 @@ test("script da tela compila (regressão: regex de PDF quebrava todos os botões
   assert.match(HTML,/#composer\{[^}]*flex:0 0 auto\}/);
   // Regressão: voz não duplica (um turno, mic fechado ao falar, uma fala/resposta)
   assert.match(script,/let voiceActive=false,voiceRec=null,voiceState="off",voiceGen=0,voiceTurnSeq=0,voiceBusy=false,voiceLastSpokenKey=""/);
-  assert.match(script,/function voiceListen\(\)\{\s*if\(!voiceActive\|\|voiceBusy\|\|voiceRec\)return;/);
+  assert.match(script,/function voiceListen\(\)\{\s*if\(!voiceActive\|\|voiceBusy\|\|voiceRec\|\|voiceConfirming\)return;/);
   assert.match(script,/if\(handled\|\|gen!==voiceGen\)return;/);
   assert.match(script,/if\(e\.results\[i\]\.isFinal\)/);
   assert.match(script,/function voiceSpeak\(reply,turnId,requestText,fullReply\)\{[\s\S]*?key===voiceLastSpokenKey[\s\S]*?voiceStopRec\(\);[\s\S]*?speechSynthesis\.cancel\(\);[\s\S]*?let finished=false;/);
@@ -92,6 +92,28 @@ test("script da tela compila (regressão: regex de PDF quebrava todos os botões
   assert.match(script,/async function voiceTurn\(text\)\{\s*if\(voiceBusy\)return;voiceBusy=true;/);
   assert.equal((script.match(/speechSynthesis\.speak\(/g)||[]).length,1);
   assert.doesNotMatch(script,/u\.onend=\(\)=>\{if\(voiceActive\)voiceListen\(\);\};/);
+  // Escuta tolerante: contínua, interim ao vivo, pausa/fragmento, reinício
+  // sem duplicar, correções seguras e confirmação editável em comando importante.
+  assert.match(script,/VOICE_SILENCE_MS=2400,VOICE_FRAGMENT_SILENCE_MS=3400/);
+  assert.equal((script.match(/rec\.continuous=true/g)||[]).length,2);
+  assert.equal((script.match(/rec\.interimResults=true/g)||[]).length,2);
+  assert.match(script,/rec\.maxAlternatives=3/);
+  assert.match(script,/function joinSpeechParts/);
+  assert.match(script,/function correctSpeechTerms/);
+  assert.match(script,/Michelangelo/); assert.match(script,/Quinto Andar/); assert.match(script,/SIOPI/);
+  assert.match(script,/function isImportantVoiceCommand/);
+  assert.match(HTML,/id="voiceBar"/); assert.match(HTML,/id="voiceTranscript"[^>]*readonly/);
+  assert.match(HTML,/Confirmar e enviar/); assert.match(HTML,/Continuar ouvindo/);
+  assert.match(script,/showVoiceTranscript\(voiceCurrentText\(\),"Ouvindo você\.\.\.",false\)/);
+  assert.match(script,/showVoiceTranscript\(text,"Confira o que eu ouvi",true\)/);
+  assert.match(script,/voiceRestartTimer=setTimeout/);
+  assert.match(script,/voiceErrors>=5/);
+  assert.match(script,/transcrição editável na caixa de texto/);
+  // Telefone verde desligado; vermelho durante toda a ligação.
+  assert.match(HTML,/#voiceCall\{color:#22c55e/);
+  assert.match(HTML,/#voiceCall\.call-active[^}]*color:#f87171/);
+  assert.match(script,/classList\.toggle\("call-active",st!=="off"\)/);
+  assert.match(script,/classList\.toggle\("call-confirm",st==="confirm"\)/);
   // Personalidade tipo Ludo + voz pt-BR natural, sem frase corporativa
   assert.match(PERSONALITY,/parecido com o Ludo/);
   assert.match(PERSONALITY,/Boa, Cadinho\. E aí, o que pegou\?/);
