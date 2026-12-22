@@ -178,3 +178,18 @@ test("saudação ao Michelangelo/operador nunca é só-nome de cliente",()=>{
   assert.equal(classifyContext({text:"Michelangelo, quais pendências da Juliana?",fields:{}}).context,"client");
   assert.equal(classifyContext({text:"Michelangelo, abre a pasta da Juliana Teste Pereira",fields:{}}).context,"client");
 });
+
+test("Bruno fictício: lote de PDFs extrai composição, renda, cidade e prazo",()=>{
+  const f=extract([
+    "CERTIDAO DE ESTADO CIVIL - FICTICIA Cliente: Bruno Teste Ficticio Estado civil: Solteiro Composicao de renda: somente Bruno compoe renda",
+    "COMPROVANTES DE RENDA - FICTICIOS Cliente: Bruno Teste Ficticio Renda mensal CLT: R$ 9500",
+    "DADOS DO IMOVEL Cliente: Bruno Teste Ficticio Cidade do imovel: Recife/PE Valor do imovel: R$ 520000 Entrada informada: R$ 130000",
+    "ORIGEM CONFIRMADA Cliente: Bruno Teste Ficticio Origem: WhatsApp direto Corretor: sem corretor Quinto Andar: nao Banco pretendido: Caixa Prazo pretendido: 360 meses Telefone: (81) 92222-2222 E-mail: bruno.teste@exemplo.com",
+  ].join("\n"));
+  assert.equal(f.nome,"Bruno Teste Ficticio");
+  assert.equal(f.composicaoRenda,"Só o 1º proponente");
+  assert.equal(f.renda,"9500"); assert.equal(f.cidade,"Recife");
+  assert.equal(f.valorImovel,"520000"); assert.equal(f.prazo,"360");
+  assert.equal(f.quintoAndar,"Não"); assert.equal(f.corretor,"Sem corretor");
+  assert.equal(f.telefone,"81922222222");
+});

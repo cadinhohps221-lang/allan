@@ -43,7 +43,11 @@ function spokenDigits(text){
 function moneyAfter(text, labels){
   const n=norm(text);
   for(const label of labels){
-    const i=n.indexOf(label); if(i<0) continue;
+   // Todas as ocorrências: em lote de PDFs, a 1ª menção pode ser título/
+   // composição e o valor só aparece num documento seguinte.
+   for(let from=0;;){
+    const i=n.indexOf(label,from); if(i<0) break;
+    from=i+label.length;
     const seg=text.slice(i+label.length,i+label.length+90);
     const m=seg.match(/r\$\s*([\d.]+(?:,\d{1,2})?)/i)||seg.match(/\b(\d{3,}(?:\.\d{3})*)\b/);
     if(m) return digits(m[1].split(",")[0]);
@@ -51,6 +55,7 @@ function moneyAfter(text, labels){
     if(w){ const v=wordsToNumber(w[1].trim()+" "+( /mil\b/i.test(seg.slice(w.index||0,(w.index||0)+w[0].length+5))?"mil":"")); if(v) return String(v); }
     const words=norm(seg).match(/((?:[a-z]+ )*(?:mil|milhao|milhoes)(?: [a-z]+)*)/);
     if(words){ const v=wordsToNumber(words[1]); if(v) return String(v); }
+   }
   }
   return "";
 }
@@ -106,39 +111,46 @@ export function extract(textRaw){
   else { m=n.match(/cpf[:\s]+([a-z0-9 .\-]+?)(?:,|nascimento|telefone|e-?mail|$)/);
     if(m&&spokenDigits(m[1]).length===11) out.cpf=spokenDigits(m[1]); }
   // telefone
-  m=text.match(/(?:telefone|whatsapp|celular)[:\s]*(\(?\d{2}\)?\s*9?\d{4}[- ]?\d{4})/i);
-  if(m&&digits(m[1]).length>=10) out.telefone=digits(m[1]);
-  else { m=n.match(/(?:telefone|whatsapp|celular)[:\s]+([a-z0-9 .\-]+?)(?:,|e-?mail|origem|$)/);
+  for(const mm of text.matchAll(/(?:telefone|whatsapp|celular)[:\s]*(\(?\d{2}\)?\s*9?\d{4}[- ]?\d{4})/gi)){
+    if(digits(mm[1]).length>=10){out.telefone=digits(mm[1]);break;}
+  }
+  m=out.telefone?null:text.match(/(?:telefone|whatsapp|celular)[:\s]*(\(?\d{2}\)?\s*9?\d{4}[- ]?\d{4})/i);
+  if(!out.telefone) { m=n.match(/(?:telefone|whatsapp|celular)[:\s]+([a-z0-9 .\-]+?)(?:,|e-?mail|origem|$)/);
     if(m){ const d=spokenDigits(m[1]); if(d.length>=10&&d.length<=11) out.telefone=d; } }
   // nascimento (só com rótulo, para data solta não virar nascimento no intake)
   if(/nascimento/.test(n)){ const bd=parseBirthDate(text); if(bd) out.nascimento=bd; }
   // nome
   m=text.match(/(?:cliente|complemento do|complemento da|nome|primeiro proponente|proponente|comprador|compradora)[:\s]+([A-ZÁÉÍÓÚÂÊÔÃÕÇ][\wÁÉÍÓÚÂÊÔÃÕÇáéíóúâêôãõç]+(?:\s+(?:de|da|do|das|dos|[A-ZÁÉÍÓÚÂÊÔÃÕÇ][\wÁÉÍÓÚÂÊÔÃÕÇáéíóúâêôãõç]+)){1,5})/i);
-  if(m) out.nome=m[1].replace(/\s+(cpf|telefone|nascimento)$/i,"").trim();
+  if(m) out.nome=m[1].split(/\n|\s+(?:CPF|Telefone|Nascimento|Endereco|Endereço|Estado civil|Renda|Saldo|Cidade|Origem|Corretor|Quinto Andar|Banco|Prazo)\b/i)[0].trim();
   if(/whatsapp/.test(n)&&/chegou|origem/.test(n)) out.origem="WhatsApp";
   if(/instagram/.test(n)) out.origem="Instagram";
   if(/indicacao de corretor|indicação de corretor/.test(n)) out.origem="Indicação de corretor";
-  if(/nao e quinto andar|não é quinto andar|sem quinto andar/.test(n)) out.quintoAndar="Não";
+  if(/nao e quinto andar|sem quinto andar|quinto andar\s*[:\-]?\s*nao\b|quinto andar\s*[:\-]?\s*não\b/.test(n)) out.quintoAndar="Não";
   else if(/quinto andar|5 andar/.test(n)) out.quintoAndar="Sim";
   if(/sem corretor|instagram direto|whatsapp direto/.test(n)) out.corretor="Sem corretor";
-  m=text.match(/corretor[:\s]+([A-ZÁÉÍÓÚ][\wÁÉÍÓÚáéíóú]+(?:\s+[A-ZÁÉÍÓÚ][\wÁÉÍÓÚáéíóú]+){0,3})/);
-  if(m&&!/sem/i.test(m[1])) out.corretor=m[1].trim();
+  else {
+    m=text.match(/corretor:\s*([A-ZÁÉÍÓÚ][\wÁÉÍÓÚáéíóú]+(?:\s+[A-ZÁÉÍÓÚ][\wÁÉÍÓÚáéíóú]+){0,3})/);
+    if(m&&!/^(sem|quinto andar)$/i.test(m[1].trim())) out.corretor=m[1].trim();
+  }
   if(/\bsolteir[oa]\b/.test(n)){out.estadoCivil="Solteiro(a)";out.conjugeRenda="Não se aplica";}
   if(/\bcasad[oa]\b/.test(n)) out.estadoCivil="Casado(a)";
-  if(/so (ele|ela|o primeiro|a primeira) compoe|somente (ele|ela) compoe|so o 1/.test(n)) out.composicaoRenda="Só o 1º proponente";
+  if(/(?:so|somente|apenas)\s+(?:ele|ela|o primeiro|a primeira|[a-z]+)\s+compoe|so o 1|composicao de renda\s*:\s*(?:so|somente|apenas)\b/.test(n)) out.composicaoRenda="Só o 1º proponente";
+  if(/composicao de renda\s*:\s*(?:conjuge|casal|os dois|ambos)/.test(n)) out.composicaoRenda="Casal/ambos";
   if(/conjuge nao compoe|marido nao compoe|esposa nao compoe/.test(n)) out.conjugeRenda="Não";
   if(/\bclt\b/.test(n)) out.tipoRenda="CLT";
   else if(/autonom|mei|empresari/.test(n)) out.tipoRenda="Autônomo/MEI";
-  out.renda=moneyAfter(text,["renda clt de","renda de","renda:","renda"])||out.renda;
+  out.renda=moneyAfter(text,["renda mensal clt:","renda mensal:","renda clt de","renda de","renda:","renda"])||out.renda;
   out.valorImovel=moneyAfter(text,["valor do imovel","imovel de","imóvel de","imovel:","imóvel:"])||out.valorImovel;
   if(!out.valorImovel){ const mm=text.match(/im[óo]vel em[^.]*?de\s*r\$\s*([\d.]+)/i); if(mm) out.valorImovel=digits(mm[1]); }
   out.entrada=moneyAfter(text,["entrada de","entrada:","entrada"])||out.entrada;
   out.fgts=moneyAfter(text,["saldo de fgts","fgts de","fgts:","fgts"])||out.fgts;
-  m=n.match(/prazo(?: pretendido)?(?: de)?\s+(\d{2,3})\s*meses/);
+  m=n.match(/prazo(?: pretendido)?\s*(?:de|:)?\s*(\d{2,3})\s*meses/);
   if(m) out.prazo=m[1];
-  else { m=n.match(/prazo(?: pretendido)?(?: de)?\s+([a-z ]+?)\s+meses/); if(m){const v=wordsToNumber(m[1]); if(v) out.prazo=String(v);} }
-  m=text.match(/(?:imóvel|imovel) em\s+([A-ZÁÉÍÓÚ][\wÁÉÍÓÚáéíóú ]+?)(?:\/|\s+de\s+r\$|,|\.)/i);
+  else { m=n.match(/prazo(?: pretendido)?\s*(?:de|:)?\s*([a-z ]+?)\s+meses/); if(m){const v=wordsToNumber(m[1]); if(v) out.prazo=String(v);} }
+  m=text.match(/cidade(?: do im[óo]vel)?\s*:\s*([A-ZÁÉÍÓÚ][\wÁÉÍÓÚáéíóú ]+?)(?:\/[A-Z]{2}\b|,|\.|\n|$)/i);
   if(m) out.cidade=m[1].trim();
+  else { m=text.match(/(?:imóvel|imovel) em\s+([A-ZÁÉÍÓÚ][\wÁÉÍÓÚáéíóú ]+?)(?:\/|\s+de\s+r\$|,|\.)/i);
+    if(m) out.cidade=m[1].trim(); }
   m=n.match(/banco(?: pretendido)?[:\s]+(caixa|itau|inter|bradesco|santander|banco do brasil|brb)/);
   if(m) out.banco={caixa:"Caixa",itau:"Itaú",inter:"Inter",bradesco:"Bradesco",santander:"Santander","banco do brasil":"Banco do Brasil",brb:"BRB"}[m[1]];
   for(const k of Object.keys(out)) if(out[k]===""||out[k]==null) delete out[k];

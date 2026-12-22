@@ -352,6 +352,11 @@ export class SupabaseStore {
     return this.request(this.rest("documents",
       `client_id=eq.${encodeURIComponent(clientId)}&deleted_at=is.null&select=id,doc_type,classification,status,original_name,mime_type,size_bytes,uploaded_by_name,uploaded_at,version,duplicate_of_document_id,requirement_code,storage_path&order=uploaded_at.desc`));
   }
+  async documentsForReprocess(clientId) {
+    this.require("clients.view");
+    return this.request(this.rest("documents",
+      `client_id=eq.${encodeURIComponent(clientId)}&deleted_at=is.null&select=id,doc_type,classification,original_name,extracted_text,uploaded_at&order=uploaded_at.asc`));
+  }
   async downloadDocument(clientId, documentId) {
     this.require("documents.download");
     const rows = await this.request(this.rest("documents",
@@ -650,6 +655,12 @@ export class D1Store {
   }
   async history() {}
   async documents() { return []; }
+  async documentsForReprocess(clientId) {
+    const { results } = await this.env.DB.prepare(
+      "SELECT id,doc_type,name AS original_name,extracted_text FROM attachments WHERE client_id=? ORDER BY id")
+      .bind(+clientId).all();
+    return results;
+  }
   async operators() { return []; }
   async updateOperator() { throw new HttpError(400, "login Supabase não configurado"); }
   async generalMessages() { return []; }

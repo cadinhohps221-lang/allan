@@ -6,12 +6,12 @@ import { SupabaseStore } from "../src/store.js";
 
 const operator = { id: "op-1", name: "Cadinho", email: "cadinho@exemplo.com", role: "admin", active: true, permissions: [] };
 const operatorAllan = { id: "op-2", name: "Allan", email: "allan@exemplo.com", role: "consulta", active: true, permissions: [] };
-function fakeSupabase({knowledgeRows=null}={}) {
+function fakeSupabase({knowledgeRows=null,clientData=null,initialDocuments=[]}={}) {
   const calls = [];
   const memories = [];
-  const documents = [];
+  const documents = [...initialDocuments];
   const client = { id: "client-1", legacy_id: 2, name: "Juliana Teste Pereira",
-    triage_data: { ...emptyClient(), nome: "Juliana Teste Pereira" }, progress: 5, updated_at: "2026-12-21T00:00:00Z" };
+    triage_data: clientData || { ...emptyClient(), nome: "Juliana Teste Pereira" }, progress: 5, updated_at: "2026-12-21T00:00:00Z" };
   const fetch = async (url, opts = {}) => {
     calls.push({ url, opts });
     const json = (body, status = 200) => new Response(JSON.stringify(body),
@@ -459,4 +459,37 @@ test("base com 341 entradas: pagina sem truncar geral e filtra outro banco", asy
   assert.equal(j.knowledge[0]?.bank, "Caixa");
   assert.match(j.reply, /Help Card da Julisa/);
   assert.doesNotMatch(j.reply, /Itaú|Inter/);
+});
+
+test("reler documentos guardados atualiza Bruno para 100% sem duplicar", async () => {
+  const docsData = { ...emptyClient(), nome: "Bruno Teste Ficticio", cpf: "22222222222",
+    nascimento: "1991-05-10", telefone: "81922222222", email: "bruno.teste@exemplo.com",
+    origem: "WhatsApp", corretor: "Quinto Andar", quintoAndar: "Sim", estadoCivil: "Solteiro(a)",
+    conjugeRenda: "Não se aplica", tipoRenda: "CLT", valorImovel: "520000", entrada: "130000",
+    fgts: "70000", banco: "Caixa", docs: emptyClient().docs.map(d => ({ ...d, done: true })) };
+  const texts = [
+    "Composicao de renda: somente Bruno compoe renda",
+    "Renda mensal CLT: R$ 9500",
+    "Cidade do imovel: Recife/PE Valor do imovel: R$ 520000",
+    "Prazo pretendido: 360 meses Corretor: sem corretor Quinto Andar: nao",
+  ];
+  const { env, calls } = fakeSupabase({ clientData: docsData,
+    initialDocuments: texts.map((extracted_text, i) => ({ id: "doc-" + i, client_id: "client-1",
+      original_name: "doc-" + i + ".pdf", doc_type: "", classification: "", extracted_text })) });
+  const r = await worker.fetch(req("/api/message", { clientId: "client-1",
+    text: "Michelangelo, atualiza o Bruno a partir dos documentos já guardados" }), env);
+  const j = await r.json(); assert.equal(r.status, 200, JSON.stringify(j));
+  assert.match(j.reply, /reli 4 documento\(s\) já guardado\(s\)/);
+  assert.match(j.reply, /Pendências \(0\)|sem pendências|Triagem completa/);
+  const patch = calls.find(c => c.url.includes("/rest/v1/clients?") && c.opts.method === "PATCH");
+  const saved = JSON.parse(patch.opts.body);
+  assert.equal(saved.progress, 100);
+  assert.equal(saved.triage_data.composicaoRenda, "Só o 1º proponente");
+  assert.equal(saved.triage_data.renda, "9500");
+  assert.equal(saved.triage_data.cidade, "Recife");
+  assert.equal(saved.triage_data.prazo, "360");
+  assert.equal(saved.triage_data.quintoAndar, "Não");
+  assert.equal(saved.triage_data.corretor, "Sem corretor");
+  assert.equal(calls.filter(c => c.url.endsWith("/rest/v1/documents") && c.opts.method === "POST").length, 0);
+  assert.equal(calls.filter(c => c.url.endsWith("/rest/v1/clients") && c.opts.method === "POST").length, 0);
 });

@@ -413,6 +413,32 @@ const worker = {
         const contextDecision=classifyContext({text,fields,hasFiles:files.length>0,
           currentClientName:currentClient?.data?.nome||"",contextChoice:body.contextChoice||""});
 
+        // Reler documentos JÁ guardados e aplicar na triagem (sem reenviar,
+        // sem duplicar cliente/documento): documento prevalece p/ dado objetivo.
+        if(!files.length&&/(rele|reler|reprocess|atualiz\w*[^.]*documentos|documentos (ja )?(guardados|recebidos)|a partir dos documentos)/.test(norm(text))){
+          const named=clients.filter(c=>c.data.nome&&!isGenericClientName(c.data.nome)&&
+            (norm(text).includes(norm(c.data.nome))||new RegExp("\\b"+norm(c.data.nome).split(" ")[0]+"\\b").test(norm(text))));
+          const target=named.length===1?named[0]:(currentClient&&!isGenericClientName(currentClient.data.nome)?currentClient:null);
+          if(target){
+            const docs=await store.documentsForReprocess(target.id);
+            const extracted=extract(docs.map(d=>`${d.original_name||""}\n${String(d.extracted_text||"").slice(0,30000)}`).join("\n"));
+            const before=JSON.stringify(target.data);
+            for(const [k,v] of Object.entries(extracted)) if(v&&k!=="nome") target.data[k]=v;
+            if(!target.data.nome&&extracted.nome) target.data.nome=extracted.nome;
+            for(const d of docs){
+              const type=d.doc_type||d.classification||classifyDoc(d.original_name||"",d.extracted_text||"");
+              const doc=target.data.docs.find(x=>x.id===type); if(doc) doc.done=true;
+            }
+            target.data=normalizeClientData(target.data);
+            const changed=JSON.stringify(target.data)!==before;
+            if(changed) await store.saveClient(target.id,target.data);
+            const reply=analystReply({data:target.data,action:
+              `reli ${docs.length} documento(s) já guardado(s) de ${target.data.nome} e ${changed?"atualizei a triagem a partir deles":"confirmei a triagem, sem mudança"}, sem duplicar cliente nem documento.`});
+            await store.recordExchange(target.id,operatorName||body.operator,text,reply);
+            return json({clientId:target.id,context:"client",contextLabel:"Cliente: "+target.data.nome,
+              navigation:true,openTriage:true,reply,spokenReply:shortSpokenReply(reply,text)});
+          }
+        }
         // Comando operacional: abrir/criar pasta ou abrir cliente + atualizar
         // UM campo. Troca de verdade para a conversa/triagem do cliente, confirma
         // curto, sem fonte e sem listar todas as pendências.
