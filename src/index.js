@@ -44,6 +44,7 @@ const AI_SYSTEM = [
 ].join("\n");
 
 export const AI_MODELS = {
+  muse: "muse-spark-1.3",
   important: "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
   simple: "@cf/meta/llama-3.1-8b-instruct",
   embedding: "@cf/baai/bge-m3",
@@ -95,7 +96,44 @@ export function aiUsage(model, input, output) {
   return { model, input_tokens_approx: inputTokens, output_tokens_approx: outputTokens,
     neurons_approx: neurons, free_daily_neurons: 10000 };
 }
-async function runAi(env, {important = true, messages, maxTokens = 500, temperature = 0.15}) {
+export const hasChatAi = env => Boolean(env?.MODEL_API_KEY || env?.AI);
+// Cérebro principal opcional: Meta Model API (Muse Spark), só quando o
+// secret MODEL_API_KEY existe no Worker. A chave nunca vai para código,
+// navegador, resposta ou log; qualquer falha cai no Workers AI abaixo.
+async function runMetaAi(env, {important, messages, maxTokens, temperature}) {
+  const key = String(env?.MODEL_API_KEY || "").trim();
+  if (!key) return null;
+  try {
+    const r = await fetch("https://api.meta.ai/v1/chat/completions", {
+      method: "POST",
+      headers: {authorization: `Bearer ${key}`, "content-type": "application/json"},
+      body: JSON.stringify({
+        model: AI_MODELS.muse,
+        messages,
+        // Reasoning tokens contam no teto: folga para não cortar a resposta.
+        max_tokens: Math.max(maxTokens, 1) + 1200,
+        temperature,
+        reasoning_effort: important ? "low" : "minimal",
+      }),
+      signal: AbortSignal.timeout(45000),
+    });
+    if (!r.ok) return null;
+    const data = await r.json().catch(() => null);
+    const raw = data?.choices?.[0]?.message?.content ?? "";
+    const text = (typeof raw === "string" ? raw : JSON.stringify(raw)).trim();
+    if (!text) return null;
+    const usage = data?.usage || {};
+    return {text, usage: {
+      provider: "meta-model-api", model: data?.model || AI_MODELS.muse,
+      input_tokens_approx: usage.prompt_tokens ?? approxTokens(JSON.stringify(messages)),
+      output_tokens_approx: usage.completion_tokens ?? approxTokens(text),
+      neurons_approx: null, free_daily_neurons: null,
+    }};
+  } catch { return null; }
+}
+export async function runAi(env, {important = true, messages, maxTokens = 500, temperature = 0.15}) {
+  const meta = await runMetaAi(env, {important, messages, maxTokens, temperature});
+  if (meta) return meta;
   if (!env.AI) return null;
   const models = important ? [AI_MODELS.important, AI_MODELS.simple] : [AI_MODELS.simple, AI_MODELS.important];
   for (const model of models) {
@@ -103,7 +141,7 @@ async function runAi(env, {important = true, messages, maxTokens = 500, temperat
       const r = await env.AI.run(model, {messages, max_tokens: maxTokens, temperature});
       const raw = r.response ?? r.result ?? "";
       const text = (typeof raw === "string" ? raw : JSON.stringify(raw)).trim();
-      if (text) return {text, usage: aiUsage(model, JSON.stringify(messages), text)};
+      if (text) return {text, usage: {...aiUsage(model, JSON.stringify(messages), text), provider: "cloudflare-workers-ai"}};
     } catch { /* reserva/fallback determinístico */ }
   }
   return null;
@@ -145,7 +183,7 @@ function isAuthoritativeDynamicEntry(entry){
 async function aiReply(env, {question, deterministic, data, history=[], clients=[], intent, operator=""}){
   // Intenções em que a resposta determinística já é completa e segura:
   // IA não entra (não pode inventar regra nem estragar ficha/mensagem copiável).
-  if(!env.AI||["dynamic","ficha","whatsapp","list"].includes(intent)) return deterministic;
+  if(!hasChatAi(env)||["dynamic","ficha","whatsapp","list"].includes(intent)) return deterministic;
   const context={
     cliente:data?{...data,docs:(data.docs||[]).map(d=>({documento:d.title,recebido:d.done}))}:null,
     fase:data?phaseOf(data):undefined,
@@ -325,7 +363,9 @@ const worker = {
       if(url.pathname==="/api/health"&&req.method==="GET"){
         const store=makeStore(env,req);
         if(store.mode!=="supabase"){ if(!env.DB) return json({error:"Binding D1 'DB' não configurado neste Worker. Sem banco, nada é salvo.",setup:SETUP,db:false},500); await ensureSchema(env); }
-        return json({...await store.health(),ai:!!env.AI,aiModels:env.AI?AI_MODELS:null});
+        return json({...await store.health(),ai:hasChatAi(env),
+          aiProvider:env.MODEL_API_KEY?"meta-model-api":(env.AI?"cloudflare-workers-ai":null),
+          museConfigured:!!env.MODEL_API_KEY,aiModels:AI_MODELS});
       }
       if(url.pathname==="/api/transcribe"&&req.method==="POST"){
         const body=await req.json().catch(()=>null);

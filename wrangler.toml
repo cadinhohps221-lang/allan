@@ -13,9 +13,15 @@ binding = "DB"
 database_name = "allan"
 migrations_dir = "migrations"
 
-# Workers AI (opcional): sem este binding a aplicação usa o fallback determinístico.
+# Workers AI: reserva do chat, embeddings e Whisper.
 [ai]
 binding = "AI"
+
+# Cérebro principal opcional do Michelangelo: Meta Model API
+# (muse-spark-1.3). Criar como SECRET do Worker allank com o nome exato
+# MODEL_API_KEY (Settings > Variables and Secrets > Add > Secret).
+# Nunca colocar o valor neste arquivo, no código ou no chat. Sem o secret,
+# o chat usa Workers AI normalmente.
 
 # Supabase (projeto allan), modo teste sem login. A chave abaixo é publishable;
 # sozinha ela não abre os dados: o RLS exige o header server-side do Worker.

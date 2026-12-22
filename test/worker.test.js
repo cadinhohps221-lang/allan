@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import worker, { PERSONALITY } from "../src/index.js";
+import worker, { PERSONALITY, runAi } from "../src/index.js";
 import { HTML } from "../src/ui.js";
 import { emptyClient } from "../src/logic.js";
 
@@ -650,4 +650,47 @@ test("transcrição Whisper no servidor: pt, vocabulário e reserva",async()=>{
   j=await r.json();
   assert.equal(j.model,"@cf/openai/whisper");
   assert.equal(j.text,"abre a pasta da Juliana");
+});
+
+test("Muse via MODEL_API_KEY tem prioridade e Cloudflare é reserva",async()=>{
+  const originalFetch=globalThis.fetch;
+  const calls=[];
+  try{
+    globalThis.fetch=async(url,opts)=>{
+      calls.push({url,opts});
+      return new Response(JSON.stringify({
+        model:"muse-spark-1.3",
+        choices:[{message:{content:"Resposta do Muse."}}],
+        usage:{prompt_tokens:10,completion_tokens:5},
+      }),{status:200,headers:{"content-type":"application/json"}});
+    };
+    let cfCalled=false;
+    const env={MODEL_API_KEY:"chave-de-teste-nao-real",
+      AI:{run:async()=>{cfCalled=true;return {response:"Cloudflare"};}}};
+    let r=await runAi(env,{important:true,maxTokens:220,temperature:0.2,
+      messages:[{role:"user",content:"oi"}]});
+    assert.equal(r.text,"Resposta do Muse.");
+    assert.equal(r.usage.provider,"meta-model-api");
+    assert.equal(r.usage.model,"muse-spark-1.3");
+    assert.equal(cfCalled,false);
+    assert.equal(calls[0].url,"https://api.meta.ai/v1/chat/completions");
+    assert.equal(calls[0].opts.headers.authorization,"Bearer chave-de-teste-nao-real");
+    const body=JSON.parse(calls[0].opts.body);
+    assert.equal(body.model,"muse-spark-1.3");
+    assert.equal(body.reasoning_effort,"low");
+    assert.ok(body.max_tokens>220);
+    assert.ok(!JSON.stringify(r).includes("chave-de-teste-nao-real"));
+    // Meta fora do ar/erro: cai no Workers AI, sem vazar a chave.
+    globalThis.fetch=async()=>new Response("erro",{status:503});
+    r=await runAi(env,{important:false,messages:[{role:"user",content:"oi"}]});
+    assert.equal(r.text,"Cloudflare");
+    assert.equal(r.usage.provider,"cloudflare-workers-ai");
+    assert.equal(cfCalled,true);
+    // Sem secret: nem chama a Meta.
+    let fetchCalled=false;
+    globalThis.fetch=async()=>{fetchCalled=true;throw new Error("não chamar");};
+    r=await runAi({AI:env.AI},{messages:[{role:"user",content:"oi"}]});
+    assert.equal(r.text,"Cloudflare");
+    assert.equal(fetchCalled,false);
+  }finally{ globalThis.fetch=originalFetch; }
 });
