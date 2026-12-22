@@ -455,7 +455,7 @@ export class SupabaseStore {
     const bankOk = r => !askedBank || !entryBank(r) || entryBank(r) === askedBank;
     const scored = rows.filter(current).filter(bankOk).map(r => {
       const fields = [
-        [normalize(r.title), 10], [normalize(r.subject || r.topic), 8],
+        [normalize(r.title), 12], [normalize(r.subject || r.topic), 14],
         [normalize(r.question), 6], [normalize(`${r.bank || ""} ${r.product || ""}`), 5],
         [normalize(r.content), 1],
       ];
@@ -475,6 +475,12 @@ export class SupabaseStore {
       // Tema/assunto batendo com a pergunta pesa mais que trecho solto.
       const topicText = normalize(`${r.topic || ""} ${r.subject || ""}`);
       score += baseTerms.filter(t => topicText.includes(t)).length * 6;
+      // Assunto exato da pergunta (ex.: "Taxa") na frente de "regra geral".
+      const subjectText = normalize(r.subject || "");
+      score += baseTerms.filter(t => subjectText.includes(t)).length * 20;
+      if (/regra geral/.test(subjectText) &&
+          !baseTerms.some(t => subjectText.replace("regra geral", "").includes(t)))
+        score -= 10;
       // Precedência de fonte desempata: Help Card (1) antes de geral (6),
       // sem atropelar relevância de tema/banco.
       score += Math.max(0, 7 - (r.source_precedence ?? 6)) * 1.5;
