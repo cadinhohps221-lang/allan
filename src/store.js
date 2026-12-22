@@ -478,9 +478,14 @@ export class SupabaseStore {
       // Assunto exato da pergunta (ex.: "Taxa") na frente de "regra geral".
       const subjectText = normalize(r.subject || "");
       score += baseTerms.filter(t => subjectText.includes(t)).length * 20;
-      if (/regra geral/.test(subjectText) &&
-          !baseTerms.some(t => subjectText.replace("regra geral", "").includes(t)))
-        score -= 10;
+      if (/regra geral/.test(subjectText)) score -= 8;
+      // Título/conteúdo com o tema como seção ("Taxa:", "— Taxa") na frente.
+      const titleText = normalize(r.title);
+      score += baseTerms.filter(t =>
+        new RegExp(`(^|[^a-z])${t}([^a-z]|$)`).test(titleText) &&
+        !titleText.includes("regra geral")).length * 8;
+      score += baseTerms.filter(t =>
+        normalize(r.content).includes(t + ":")).length * 10;
       // Precedência de fonte desempata: Help Card (1) antes de geral (6),
       // sem atropelar relevância de tema/banco.
       score += Math.max(0, 7 - (r.source_precedence ?? 6)) * 1.5;

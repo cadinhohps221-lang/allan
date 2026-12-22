@@ -214,7 +214,8 @@ async function generalKnowledgeReply(env, store, text){
         if(shown.length===2&&(shown[1].score??99)<(shown[0].score??99)*0.6) shown=shown.slice(0,1);
         // Regra/procedimento sempre mostra a fonte, mesmo se a IA não
         // citou o id: vale a entrada mais relevante usada na resposta.
-        if(!shown.length&&usableEntries.length&&(usableEntries[0].score??0)>=10)
+        if(!shown.length&&usableEntries.length&&(usableEntries[0].score??0)>=10&&
+           !/não localizado nas fontes atuais/i.test(txt))
           shown=usableEntries.slice(0,1);
         entries=shown;
         reply=shown.length?txt+"\n\nFontes da base:\n"+shown.map((e,i)=>`${i+1}. ${sourceLine(e)}`).join("\n"):txt;
