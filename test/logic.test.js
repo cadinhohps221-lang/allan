@@ -53,7 +53,7 @@ test("ficha CRM CB e mensagem WhatsApp em lista numerada, sem inventar",()=>{
 });
 
 import { detectIntent, isExplicitAllClientsQuestion, isDynamicQuestion, dynamicAnswer, analystReply, clientsOverview,
-  divergences, nextQuestion, validateAiText, phaseOf, isGreeting, isGeneralKnowledgeQuestion, classifyContext, isConversationalGeneral, generalFallbackReply, validateGeneralAiText, greetingReply, parseClientFolderCommand, parseClientFieldUpdate, matchClientByName, shortSpokenReply, needsKnowledge } from "../src/logic.js";
+  divergences, nextQuestion, validateAiText, phaseOf, isGreeting, isGeneralKnowledgeQuestion, classifyContext, isConversationalGeneral, generalFallbackReply, validateGeneralAiText, greetingReply, parseClientFolderCommand, parseClientFieldUpdate, matchClientByName, shortSpokenReply, needsKnowledge, parseOnlyName } from "../src/logic.js";
 
 test("intenção: status, ficha, WhatsApp, lista e regra dinâmica",()=>{
   assert.equal(detectIntent("como está a Juliana?"),"status");
@@ -162,4 +162,19 @@ test("regressão Michelangelo: saudação, pasta, atualizar campo e voz curta",(
   assert.doesNotMatch(spoken,/CPF|Telefone|E-mail/);
   assert.match(spoken,/lista escrita na tela/);
   assert.match(shortSpokenReply(full,"lê as pendências"),/CPF; Telefone; E-mail/);
+});
+
+test("saudação ao Michelangelo/operador nunca é só-nome de cliente",()=>{
+  for(const t of ["Tudo bem, Michelangelo?","Tudo bem Michelangelo","Michelangelo","Oi Michelangelo",
+    "Michelangelo, tudo bem?","Cadinho","Allan","Tudo bem, Cadinho?","Bom dia, Allan"]){
+    assert.equal(parseOnlyName(t),"",t);
+    assert.equal(classifyContext({text:t,fields:extract(t)}).context,"general",t);
+  }
+  // Só nome real continua pedindo confirmação; nome composto com Allan também.
+  assert.equal(parseOnlyName("Carlos Novo Teste"),"Carlos Novo Teste");
+  assert.equal(parseOnlyName("Allan Silva Teste"),"Allan Silva Teste");
+  assert.equal(classifyContext({text:"Carlos Novo Teste",fields:{}}).context,"client");
+  // Chamar o Michelangelo para comando/consulta de cliente não vira papo geral.
+  assert.equal(classifyContext({text:"Michelangelo, quais pendências da Juliana?",fields:{}}).context,"client");
+  assert.equal(classifyContext({text:"Michelangelo, abre a pasta da Juliana Teste Pereira",fields:{}}).context,"client");
 });

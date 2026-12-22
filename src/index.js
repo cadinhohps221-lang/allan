@@ -47,7 +47,44 @@ export const AI_MODELS = {
   important: "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
   simple: "@cf/meta/llama-3.1-8b-instruct",
   embedding: "@cf/baai/bge-m3",
+  whisper: "@cf/openai/whisper-large-v3-turbo",
+  whisperFallback: "@cf/openai/whisper",
 };
+// Transcrição no servidor (Workers AI Whisper, pt): o navegador grava o
+// áudio da frase inteira (com pausas) e manda base64; sem caixinha de
+// transcrição na tela. Vocabulário da Agilizar + nomes de clientes vão no
+// initial_prompt para acertar termos/nomes. Falha aqui => cliente cai no
+// WebSpeech do navegador (fallback), nunca perde a fala em silêncio.
+export async function transcribeAudio(env,{audio,mime="",names=[]}={}){
+  if(!env.AI) throw new HttpError(503,"Workers AI não configurado neste Worker.");
+  const b64=String(audio||"").replace(/^data:[^;]+;base64,/,"").trim();
+  if(!b64||!/^[A-Za-z0-9+/=\s]+$/.test(b64)) throw new HttpError(400,"áudio ausente ou inválido");
+  if(b64.length>12_000_000) throw new HttpError(413,"áudio muito longo; fale em frases mais curtas");
+  const cleanNames=[...new Set((Array.isArray(names)?names:[]).map(n=>String(n||"").trim()).filter(Boolean))].slice(0,30);
+  const initialPrompt=[
+    "Conversa em português brasileiro sobre financiamento imobiliário na Agilizar Processos Imobiliários.",
+    "Michelangelo, Cadinho, Allan, triagem, pendências, pasta do cliente, data de nascimento, CPF, telefone, WhatsApp,",
+    "Caixa, Itaú, Inter, Bradesco, Santander, Banco do Brasil, BRB, FGTS, MCMV, SIOPI, SICAQ, SICTD,",
+    "Quinto Andar, iSolve, CRM CB, matrícula, certidão, CTPS, comprovante de renda, cônjuge, proponente.",
+    cleanNames.length?("Clientes: "+cleanNames.join(", ")+"."):"",
+  ].filter(Boolean).join(" ");
+  try{
+    const r=await env.AI.run(AI_MODELS.whisper,{
+      audio:b64,language:"pt",task:"transcribe",initial_prompt:initialPrompt});
+    const text=String(r?.text??r?.result?.text??"").trim();
+    if(text) return {text,model:AI_MODELS.whisper,language:"pt"};
+    throw new Error("transcrição vazia");
+  }catch(e){
+    // Reserva: Whisper clássico recebe bytes; sem language/initial_prompt.
+    const bin=atob(b64.replace(/\s+/g,""));
+    const bytes=new Array(bin.length);
+    for(let i=0;i<bin.length;i++)bytes[i]=bin.charCodeAt(i);
+    const r=await env.AI.run(AI_MODELS.whisperFallback,{audio:bytes});
+    const text=String(r?.text??r?.result?.text??"").trim();
+    if(!text) throw e;
+    return {text,model:AI_MODELS.whisperFallback,language:"pt"};
+  }
+}
 const approxTokens = value => Math.max(1, Math.ceil(String(value || "").length / 4));
 export function aiUsage(model, input, output) {
   const inputTokens = approxTokens(input), outputTokens = approxTokens(output);
@@ -271,6 +308,11 @@ const worker = {
         const store=makeStore(env,req);
         if(store.mode!=="supabase"){ if(!env.DB) return json({error:"Binding D1 'DB' não configurado neste Worker. Sem banco, nada é salvo.",setup:SETUP,db:false},500); await ensureSchema(env); }
         return json({...await store.health(),ai:!!env.AI,aiModels:env.AI?AI_MODELS:null});
+      }
+      if(url.pathname==="/api/transcribe"&&req.method==="POST"){
+        const body=await req.json().catch(()=>null);
+        if(!body) return json({error:"áudio ausente"},400);
+        return json(await transcribeAudio(env,body));
       }
       if(!env.SUPABASE_URL&&!env.DB) return json({error:"Binding D1 'DB' não configurado neste Worker. Sem banco, nada é salvo.",setup:SETUP,db:false},500);
       const store=await requireStore(env,req);
@@ -537,11 +579,13 @@ const worker = {
           const reply=greetingReply(text,operatorName||body.operator||"",1).replace(/\?$/,"")+
             `. Estamos na conversa de ${currentClient.data.nome}; pode mandar.`;
           await store.recordExchange(currentClient.id,operatorName||body.operator,text,reply);
-          return json({clientId:currentClient.id,context:"client",contextLabel:"Cliente: "+currentClient.data.nome,reply});
+          return json({clientId:currentClient.id,context:"client",contextLabel:"Cliente: "+currentClient.data.nome,reply,spokenReply:reply});
         }
         // Regra do Cadinho: só o nome, sem dados/documento, NÃO cria direto.
         // Pergunta "Deseja criar um novo cliente?" e só cria após confirmação.
-        const onlyName=!files.length&&intent==="info"&&Object.keys(fields).every(k=>k==="nome")
+        // Saudação/pergunta ao Michelangelo e nome de operador nunca entram.
+        const onlyName=!files.length&&intent==="info"&&Object.keys(fields).every(k=>k==="nome")&&
+          contextDecision.context!=="general"&&!isGreeting(text)&&!isConversationalGeneral(text)
           ?parseOnlyName(text):"";
         const pendingName=parseOnlyName(body.pendingNewClientName||"")||await store.getPendingName(body);
         const answer=!files.length?confirmationAnswer(text):"";

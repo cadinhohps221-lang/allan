@@ -341,7 +341,7 @@ test("Michelangelo: nome/memória sem citar base, lembra e esquece", async () =>
   let prompt = "";
   env.AI = { run: async (model, opts) => { prompt = opts.messages[0].content;
     return { response: "Pode deixar, Cadinho: resposta curta, como você prefere." }; } };
-  r = await worker.fetch(req("/api/general-message", { text:"oi, tudo bem?" }), env);
+  r = await worker.fetch(req("/api/general-message", { text:"como você prefere responder pra mim?" }), env);
   j = await r.json();
   assert.match(prompt, /nome do assistente é Michelangelo/);
   assert.match(prompt, /prefiro respostas curtas/);

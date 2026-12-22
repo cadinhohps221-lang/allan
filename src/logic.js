@@ -325,16 +325,26 @@ export function nextQuestion(d){
 }
 // Só o nome, sem nenhum outro dado: "Maria Silva", "cliente Maria Silva".
 // Pergunta/status, comando ou nome acompanhado de dados não entra aqui.
+// Michelangelo (assistente), Cadinho e Allan (operadores) nunca são nome
+// de cliente: vocativo/saudação a eles não dispara a regra do só-nome.
+export function isReservedPersonName(text){
+  const n=norm(text).trim().replace(/[!?.,\s]+$/,"").trim();
+  return ["michelangelo","cadinho","allan","ludo","operador","operadora"].includes(n);
+}
 export function parseOnlyName(textRaw){
   let text=String(textRaw||"").trim().replace(/[.!]+$/,"").trim();
   text=text.replace(/^(?:novo cliente|cliente novo|cliente|nome(?: do cliente)?)\s*[:\-]?\s+/i,"").trim();
   if(!text||/[0-9@,;:?/\\]/.test(text)) return "";
+  if(isReservedPersonName(text)||isGreeting(text)) return "";
   const words=text.split(/\s+/);
   if(words.length<1||words.length>6) return "";
+  // Vocativo ao assistente/operador no meio da frase ("tudo bem
+  // michelangelo", transcrição de voz sem pontuação) não é nome de cliente.
+  if(words.some(w=>["michelangelo","cadinho"].includes(norm(w)))) return "";
   const stop=new Set(["sim","nao","criar","crie","cria","confirmar","confirmo","cancelar","cancela",
     "whatsapp","instagram","corretor","banco","renda","imovel","entrada","fgts","prazo","telefone",
     "email","cpf","documento","documentos","pendencia","pendencias","status","resumo","ficha","mensagem",
-    "como","qual","quais","quem","onde","quando","porque","obrigado","obrigada","bom","boa","dia","tarde","noite","ola","oi","opa","alo"]);
+    "como","qual","quais","quem","onde","quando","porque","obrigado","obrigada","bom","boa","dia","tarde","noite","ola","oi","opa","alo","tudo","bem","voce","vc","esta","ta"]);
   const particles=new Set(["de","da","do","das","dos","e"]);
   for(const w of words){
     if(!/^[A-Za-zÁÉÍÓÚÂÊÔÃÕÇáéíóúâêôãõç]+(?:[-'][A-Za-zÁÉÍÓÚÂÊÔÃÕÇáéíóúâêôãõç]+)?$/.test(w)) return "";
@@ -355,8 +365,16 @@ export function isGenericClientName(name){
   return ["","sem nome","cliente","do cliente","da cliente","novo cliente","cliente novo","sem cadastro"].includes(norm(name).trim());
 }
 export function isGreeting(text){
-  const n=norm(text).trim().replace(/[!?.\s]+$/,"").trim();
-  return /^(ola|oi|opa|alo|bom dia|boa tarde|boa noite|e ai|tudo bem|obrigado|obrigada|valeu)$/.test(n);
+  let n=norm(text).trim().replace(/[!?.\s]+$/,"").trim();
+  if(isReservedPersonName(n)) return true;
+  // Vocativo ao assistente/operador no começo ou no fim não muda a
+  // saudação: "tudo bem, michelangelo?", "michelangelo, tudo bem",
+  // "oi cadinho", "bom dia allan" (voz pode vir sem pontuação).
+  n=n.replace(/^(michelangelo|cadinho|allan|ludo)\b[,\s]*/,"").trim();
+  n=n.replace(/[,\s]+\b(michelangelo|cadinho|allan|ludo)$/,"").trim();
+  if(isReservedPersonName(n)) return true;
+  return /^(ola|oi|opa|alo|bom dia|boa tarde|boa noite|e ai|tudo bem( com voce)?|como vai|como voce esta|como vc esta|como esta|obrigado|obrigada|valeu|perfeito|beleza|show|entendi)$/.test(n)
+    || /^(ola|oi|opa|alo|bom dia|boa tarde|boa noite|e ai)[,\s]+(tudo bem( com voce)?|como vai|como voce esta)$/.test(n);
 }
 // Conversa do operador com a IA: saudação, funcionamento da ferramenta,
 // organização do trabalho e ajuda genérica NÃO dependem da base de
@@ -373,7 +391,13 @@ export function isConversationalGeneral(text){
   if(/\b(monta|monte|cria|crie|escreve|escreva|prepara|prepare|organiza|organize)\b.*\b(texto|mensagem generica|checklist generico|roteiro|lista de tarefas|plano de trabalho)\b/.test(n)) return true;
   if(/^(obrigado|obrigada|valeu|perfeito|entendi|beleza|show)\b/.test(n)) return true;
   // Nome, personalidade, memória e papo geral: conversa, nunca busca/cita base.
-  if(/\b(seu nome|teu nome|nome agora|se chama|chamar voce|personalidade|michelangelo)\b/.test(n)) return true;
+  if(/\b(seu nome|teu nome|nome agora|se chama|chamar voce|personalidade)\b/.test(n)) return true;
+  // Chamar o Michelangelo pelo nome é falar COM o assistente, não citar
+  // cliente — salvo comando/consulta de cliente ou regra dinâmica, que
+  // seguem o fluxo próprio (pasta, pendência, taxa/FGTS...).
+  if(/\bmichelangelo\b/.test(n)&&
+     !/\b(cliente|pendencia|pendencias|documento|documentos|pasta|triagem|ficha|whatsapp|taxa|parcela|fgts|mcmv|banco|caixa|itau|inter|bradesco|santander|cpf|telefone|nascimento|atualiza|atualizar|abre|abrir|entra|entrar|cria|criar|cadastra|cadastrar)\b/.test(n))
+    return true;
   if(/^(lembra|lembre|guarda|guarde|anota|anote|esquece|esqueca|apaga|apague|corrige|corrija)\b/.test(n)) return true;
   if(/\b(minha preferencia|eu prefiro|prefiro que|gosto que|nao gosto)\b/.test(n)) return true;
   return false;

@@ -80,8 +80,8 @@ test("script da tela compila (regressão: regex de PDF quebrava todos os botões
   assert.ok((script.match(/scrollChatToBottom\(\);/g)||[]).length>=8);
   assert.match(HTML,/#composer\{[^}]*flex:0 0 auto\}/);
   // Regressão: voz não duplica (um turno, mic fechado ao falar, uma fala/resposta)
-  assert.match(script,/let voiceActive=false,voiceRec=null,voiceState="off",voiceGen=0,voiceTurnSeq=0,voiceBusy=false,voiceLastSpokenKey=""/);
-  assert.match(script,/function voiceListen\(\)\{\s*if\(!voiceActive\|\|voiceBusy\|\|voiceRec\|\|voiceConfirming\)return;/);
+  assert.match(script,/let voiceActive=false,voiceRec=null,voiceCapture=null,voiceState="off",voiceGen=0,voiceTurnSeq=0,voiceBusy=false,voiceLastSpokenKey=""/);
+  assert.match(script,/function voiceListen\(\)\{\s*if\(!voiceActive\|\|voiceBusy\|\|voiceRec\|\|voiceCapture\)return;/);
   assert.match(script,/if\(handled\|\|gen!==voiceGen\)return;/);
   assert.match(script,/if\(e\.results\[i\]\.isFinal\)/);
   assert.match(script,/function voiceSpeak\(reply,turnId,requestText,fullReply\)\{[\s\S]*?key===voiceLastSpokenKey[\s\S]*?voiceStopRec\(\);[\s\S]*?speechSynthesis\.cancel\(\);[\s\S]*?let finished=false;/);
@@ -92,28 +92,33 @@ test("script da tela compila (regressão: regex de PDF quebrava todos os botões
   assert.match(script,/async function voiceTurn\(text\)\{\s*if\(voiceBusy\)return;voiceBusy=true;/);
   assert.equal((script.match(/speechSynthesis\.speak\(/g)||[]).length,1);
   assert.doesNotMatch(script,/u\.onend=\(\)=>\{if\(voiceActive\)voiceListen\(\);\};/);
-  // Escuta tolerante: contínua, interim ao vivo, pausa/fragmento, reinício
-  // sem duplicar, correções seguras e confirmação editável em comando importante.
+  // Escuta melhorada SEM caixinha: grava a frase com pausas (VAD/silêncio),
+  // transcreve no servidor (Whisper pt-BR) e manda direto para a conversa;
+  // WebSpeech contínuo é só reserva, sem confirmação editável.
   assert.match(script,/VOICE_SILENCE_MS=2400,VOICE_FRAGMENT_SILENCE_MS=3400/);
+  assert.match(script,/async function startAudioCapture/);
+  assert.match(script,/getUserMedia\(\{audio:\{/);
+  assert.match(script,/echoCancellation:true,noiseSuppression:true,autoGainControl:true/);
+  assert.match(script,/new MediaRecorder/);
+  assert.match(script,/getFloatTimeDomainData/);
+  assert.match(script,/async function transcribeBlob/);
+  assert.match(script,/api\("\/api\/transcribe"/);
+  assert.match(script,/voiceUseFallback=true/);
+  assert.match(script,/function voiceListenWebSpeech/);
   assert.equal((script.match(/rec\.continuous=true/g)||[]).length,2);
   assert.equal((script.match(/rec\.interimResults=true/g)||[]).length,2);
   assert.match(script,/rec\.maxAlternatives=3/);
   assert.match(script,/function joinSpeechParts/);
   assert.match(script,/function correctSpeechTerms/);
   assert.match(script,/Michelangelo/); assert.match(script,/Quinto Andar/); assert.match(script,/SIOPI/);
-  assert.match(script,/function isImportantVoiceCommand/);
-  assert.match(HTML,/id="voiceBar"/); assert.match(HTML,/id="voiceTranscript"[^>]*readonly/);
-  assert.match(HTML,/Confirmar e enviar/); assert.match(HTML,/Continuar ouvindo/);
-  assert.match(script,/showVoiceTranscript\(voiceCurrentText\(\),"Ouvindo você\.\.\.",false\)/);
-  assert.match(script,/showVoiceTranscript\(text,"Confira o que eu ouvi",true\)/);
+  assert.doesNotMatch(HTML,/id="voiceBar"|id="voiceTranscript"|Confirmar e enviar|Continuar ouvindo|Confira o que eu ouvi/);
+  assert.doesNotMatch(script,/showVoiceTranscript|hideVoiceTranscript|isImportantVoiceCommand|voiceConfirming/);
   assert.match(script,/voiceRestartTimer=setTimeout/);
   assert.match(script,/voiceErrors>=5/);
-  assert.match(script,/transcrição editável na caixa de texto/);
   // Telefone verde desligado; vermelho durante toda a ligação.
   assert.match(HTML,/#voiceCall\{color:#22c55e/);
   assert.match(HTML,/#voiceCall\.call-active[^}]*color:#f87171/);
   assert.match(script,/classList\.toggle\("call-active",st!=="off"\)/);
-  assert.match(script,/classList\.toggle\("call-confirm",st==="confirm"\)/);
   // Personalidade tipo Ludo + voz pt-BR natural, sem frase corporativa
   assert.match(PERSONALITY,/parecido com o Ludo/);
   assert.match(PERSONALITY,/Boa, Cadinho\. E aí, o que pegou\?/);
@@ -583,4 +588,66 @@ test("regressão: pasta/atualizar campo entra no cliente, confirma curto, sem fo
   j=await send({general:true,text:"oi"});
   assert.doesNotMatch(j.reply,/Sou o Michelangelo|Fontes da base/);
   assert.equal(j.canUseAsOrientation,false);
+});
+
+test("saudação ao Michelangelo não pergunta criar cliente (novo chat e dentro de cliente)",async()=>{
+  const env={DB:fakeDB()};
+  const send=async(body)=>{const r=await worker.fetch(req("/api/message",
+    {operator:"Cadinho",sessionId:"saudacao-sessao",files:[],voice:true,...body}),env);
+    assert.equal(r.status,200); return r.json();};
+  const clients=async()=>{const r=await worker.fetch(req("/api/clients"),env);
+    return (await r.json()).clients;};
+  for(const t of ["Tudo bem, Michelangelo?","Tudo bem Michelangelo","Michelangelo","Cadinho","Allan"]){
+    const j=await send({text:t});
+    assert.equal(j.needsCreateConfirmation,undefined,t);
+    assert.doesNotMatch(j.reply,/Deseja criar um novo cliente/,t);
+    assert.equal(j.clientId,null,t);
+  }
+  const seeded=(await clients()).length;
+  // Dentro da conversa de um cliente: responde a saudação, sem criar ninguém.
+  let j=await send({text:"Cliente Ana Silva Teste, telefone (81) 93333-3333"});
+  const anaId=j.clientId; assert.ok(anaId);
+  j=await send({text:"Tudo bem Michelangelo",clientId:anaId});
+  assert.equal(j.clientId,anaId);
+  assert.equal(j.needsCreateConfirmation,undefined);
+  assert.doesNotMatch(j.reply,/Deseja criar um novo cliente/);
+  assert.match(j.reply,/Tudo bem/);
+  assert.equal((await clients()).length,seeded+1);
+  // Só nome real continua perguntando antes de criar.
+  j=await send({text:"Bruno Novo Teste"});
+  assert.equal(j.needsCreateConfirmation,true);
+  assert.equal(j.reply,"Deseja criar um novo cliente?");
+  assert.equal((await clients()).length,seeded+1);
+});
+
+test("transcrição Whisper no servidor: pt, vocabulário e reserva",async()=>{
+  const calls=[];
+  const env={DB:fakeDB(),AI:{run:async(model,input)=>{
+    calls.push({model,input});
+    if(model==="@cf/openai/whisper-large-v3-turbo")return {text:"Tudo bem, Michelangelo?"};
+    throw new Error("modelo inesperado");
+  }}};
+  let r=await worker.fetch(req("/api/transcribe",
+    {audio:Buffer.from("audio-falso").toString("base64"),mime:"audio/webm",names:["Juliana Teste Pereira"]}),env);
+  assert.equal(r.status,200);
+  let j=await r.json();
+  assert.equal(j.text,"Tudo bem, Michelangelo?");
+  assert.equal(j.model,"@cf/openai/whisper-large-v3-turbo");
+  assert.equal(calls[0].input.language,"pt");
+  assert.equal(calls[0].input.task,"transcribe");
+  assert.match(calls[0].input.initial_prompt,/Michelangelo/);
+  assert.match(calls[0].input.initial_prompt,/Juliana Teste Pereira/);
+  assert.match(calls[0].input.initial_prompt,/Quinto Andar/);
+  // Turbo indisponível: cai no Whisper clássico com bytes.
+  const env2={DB:fakeDB(),AI:{run:async(model,input)=>{
+    if(model.endsWith("turbo"))throw new Error("indisponível");
+    assert.ok(Array.isArray(input.audio));
+    return {text:"abre a pasta da Juliana"};
+  }}};
+  r=await worker.fetch(req("/api/transcribe",
+    {audio:Buffer.from("audio-falso").toString("base64"),mime:"audio/webm"}),env2);
+  assert.equal(r.status,200);
+  j=await r.json();
+  assert.equal(j.model,"@cf/openai/whisper");
+  assert.equal(j.text,"abre a pasta da Juliana");
 });
