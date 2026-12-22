@@ -389,7 +389,7 @@ export class SupabaseStore {
   async generalMessages() {
     this.require("general_chat.use");
     return this.request(this.rest("general_messages",
-      `operator_id=eq.${this.operator.id}&select=id,role,text,knowledge_entry_ids,created_at&order=created_at.asc&limit=200`));
+      `operator_id=eq.${this.operator.id}&select=id,role,text,knowledge_entry_ids,created_at&order=created_at.desc&limit=50`)).then(rows=>Array.isArray(rows)?[...rows].reverse():rows);
   }
   async addGeneralMessage(role, text, knowledgeIds = [], metadata = {}) {
     this.require("general_chat.use");
@@ -480,7 +480,7 @@ export class SupabaseStore {
       return rowsAll.filter(current)
         .filter(r => /fgts/.test(normalize(`${r.topic} ${r.subject}`)) && (r.source_precedence ?? 99) <= 2)
         .map(r => ({ ...r, score: 100 - (r.source_precedence ?? 6) }))
-        .sort((a,b)=>b.score-a.score).slice(0,8);
+        .sort((a,b)=>b.score-a.score).slice(0,12);
     }
     if (pq.bank && pq.field) {
       return rowsAll.filter(current)

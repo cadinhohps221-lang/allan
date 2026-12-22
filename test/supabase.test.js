@@ -62,7 +62,7 @@ function fakeSupabase({knowledgeRows=null,clientData=null,initialDocuments=[]}={
       const offset = Number(u.searchParams.get("offset") || 0);
       return json(all.slice(offset, offset + limit));
     }
-    if (url.includes("/rest/v1/general_messages?")) return json(generalMsgs);
+    if (url.includes("/rest/v1/general_messages?")) return json(url.includes("order=created_at.desc")?[...generalMsgs].reverse():generalMsgs);
     if (url.endsWith("/rest/v1/general_messages") && opts.method === "POST") {
       const row={ id: "g-" + calls.length, ...JSON.parse(opts.body) }; generalMsgs.push(row); return json([row]);
     }

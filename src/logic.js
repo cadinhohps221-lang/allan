@@ -638,7 +638,7 @@ export function parseKnowledgeQuery(text,history=[]){
  else if(/leilao|adjudicad/.test(n)) product="leilao";
  const asksSource=/qual (e )?a fonte|de onde (voce )?tirou|mostra a fonte|cita a fonte/.test(n);
  const shortContinuation=n.length<=45&&/^(e|e no|e na|no|na|agora|e o|e a)\b/.test(n);
- if(shortContinuation||(!field&&bank)||(field&&!bank)){
+ if(shortContinuation||asksSource||(!field&&bank)||(field&&!bank)){
    const prev=[...history].reverse().find(m=>m.role==="user"&&norm(m.text)!==n&&
      /taxa|prazo|fgts|ltv|tarifa/.test(norm(m.text)));
    if(prev){ const p=parseKnowledgeQuery(prev.text,[]);
@@ -652,7 +652,7 @@ export function knowledgeProductMatches(entry,product){
  const p=norm(`${entry?.product||""} ${entry?.subject||""}`);
  if(!entry?.product) return false;
  if(product==="aquisicao-residencial")
-   return /aquisicao residencial/.test(p)&&!/comercial|terreno|constru|portabilidade|garantia|cotista|mcmv|pmcmv|leilao|adjudicad|pessoa juridica|\bpj\b/.test(p);
+   return /aquisicao residencial/.test(p)&&!/comercial|terreno|constru|portabilidade|garantia|cotista|mcmv|pmcmv|leilao|adjudicad|pessoa juridica|\bpj\b/.test(p)&&!(/\bsfi\b/.test(p)&&!/sfh/.test(p));
  if(product==="comercial") return /comercial/.test(p)&&!/pessoa juridica|\bpj\b/.test(p);
  if(product==="terreno") return /terreno|lote/.test(p)&&!/constru|pessoa juridica|\bpj\b/.test(p);
  if(product==="construcao") return /constru/.test(p);
@@ -683,8 +683,8 @@ export function extractKnowledgeField(entry,field){
  let text=out.join("\n").replace(/^[^:]+:\s*/,"").trim();
  if(field==="taxa"){
    const kept=text.split("\n").filter(l=>/%|^(sbpe|pre-fixada|poupanca|cdi|sac|mix|juros poupanca|nova taxa|vigencia|comunicado)/i.test(norm(l))&&
-     !/equivalentes nominais|anterior:|preservacao/.test(norm(l)));
-   text=kept.slice(0,14).join("\n");
+     !/equivalentes nominais|preservacao/.test(norm(l)));
+   text=kept.slice(0,14).join("\n").replace(/\s*\(anterior:[^)]*\)/gi,'');
    if(!/%/.test(text)) return "";
  }
  if(field==="prazo"){
@@ -714,7 +714,7 @@ export function structuredKnowledgeReply(entries,q){
  if(!q.bank) return null;
  const candidates=entries.filter(e=>norm(e.bank)===norm(q.bank)&&
    knowledgeProductMatches(e,q.product)&&extractKnowledgeField(e,q.field))
-   .sort((a,b)=>(a.source_precedence??99)-(b.source_precedence??99));
+   .sort((a,b)=>(a.source_precedence??99)-(b.source_precedence??99)||(/sfh|sbpe/.test(norm(b.product))?1:0)-(/sfh|sbpe/.test(norm(a.product))?1:0));
  const e=candidates[0]; if(!e) return null;
  const value=extractKnowledgeField(e,q.field);
  const productLabel={ "aquisicao-residencial":"aquisição residencial","comercial":"aquisição comercial",
