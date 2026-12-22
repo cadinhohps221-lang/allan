@@ -1,6 +1,6 @@
 import { HTML } from "./ui.js";
 import { D1Store, SupabaseStore, HttpError } from "./store.js";
-import { emptyClient, extract, classifyDoc, pendencias, progress, correlate, ficha, whatsappMsg, norm, normalizeClientData, detectIntent, isExplicitAllClientsQuestion, dynamicAnswer, analystReply, clientsOverview, divergences, validateAiText, phaseOf, okItems, nextQuestion, parseOnlyName, confirmationAnswer, isGreeting, isGeneralKnowledgeQuestion, isGenericClientName, classifyContext, isConversationalGeneral, isDynamicQuestion, needsKnowledge, parseMemoryCommand, generalFallbackReply, dynamicGuardReply, validateGeneralAiText, isClientNavigationCommand, greetingReply, parseClientFolderCommand, parseClientFieldUpdate, parseBirthDate, parseClientTargetName, matchClientByName, shortSpokenReply, parseKnowledgeQuery, structuredKnowledgeReply } from "./logic.js";
+import { emptyClient, extract, classifyDoc, pendencias, progress, correlate, ficha, whatsappMsg, norm, normalizeClientData, detectIntent, isExplicitAllClientsQuestion, dynamicAnswer, analystReply, clientsOverview, divergences, validateAiText, phaseOf, okItems, nextQuestion, parseOnlyName, confirmationAnswer, isGreeting, isGeneralKnowledgeQuestion, isGenericClientName, classifyContext, isConversationalGeneral, isDynamicQuestion, needsKnowledge, parseMemoryCommand, generalFallbackReply, dynamicGuardReply, validateGeneralAiText, isClientNavigationCommand, greetingReply, parseClientFolderCommand, parseClientFieldUpdate, parseBirthDate, parseClientTargetName, matchClientByName, shortSpokenReply, parseKnowledgeQuery, structuredKnowledgeReply, simulateAutonomousRateUpdate, isFictionalSimulationCommand, fictionalSimulationResetReply } from "./logic.js";
 
 const capFirst = s => s ? s[0].toUpperCase()+s.slice(1) : s;
 const json = (o, status=200) => new Response(JSON.stringify(o), {status, headers:{"content-type":"application/json; charset=utf-8"}});
@@ -225,6 +225,14 @@ async function generalKnowledgeReply(env, store, text){
     (isAuthoritativeDynamicEntry(e)&&(e.score??0)>=6));
   if(store.mode==="supabase")
     await store.addGeneralMessage("user",text,[],{embedding_model:embedding?AI_MODELS.embedding:null});
+  const simCmd=isFictionalSimulationCommand(text);
+  if(simCmd){
+    const sim=simCmd==="run"?simulateAutonomousRateUpdate():null;
+    const reply=sim?sim.reply:fictionalSimulationResetReply();
+    if(store.mode==="supabase") await store.addGeneralMessage("assistant",reply,[],{mode:"fictional-simulation"});
+    return {reply,entries:[],usage:null,mode:"fictional-simulation",canUseAsOrientation:false,
+      spokenReply:sim?sim.spokenReply:reply,simulation:sim};
+  }
   const historyMessages=history
     .filter(m=>!String(m.text||"").includes("[object Object]") &&
       !String(m.text||"").startsWith("Segundo a base de conhecimento:"))
@@ -389,7 +397,8 @@ const worker = {
         // Mesmo no Assistente geral: histórico de cliente/processo colado
         // vai para o fluxo de cliente (correlaciona/cria, abre triagem),
         // nunca responde como pergunta geral citando a base.
-        const decision=classifyContext({text,fields:extract(text),hasFiles:Array.isArray(body.files)&&body.files.length>0});
+        const decision=isFictionalSimulationCommand(text)?{context:"general"}
+          :classifyContext({text,fields:extract(text),hasFiles:Array.isArray(body.files)&&body.files.length>0});
         if(decision.context==="client"){
           return worker.fetch(new Request(new URL("/api/message",req.url),{
             method:"POST",headers:req.headers,body:JSON.stringify(body)}),env);
@@ -397,6 +406,17 @@ const worker = {
         const {reply,entries,usage,mode,canUseAsOrientation,spokenReply}=await generalKnowledgeReply(env,store,text);
         return json({reply,mode,canUseAsOrientation:!!canUseAsOrientation,spokenReply,
           knowledge:entries.map(e=>({id:e.id,bank:e.bank,title:e.title,source:e.source_name||e.source_type||null})),aiUsage:usage});
+      }
+      if(url.pathname==="/api/simulate-rate-update"&&req.method==="POST"){
+        const body=await req.json().catch(()=>({}));
+        if(body.action==="reset"){
+          const reply=fictionalSimulationResetReply();
+          if(store.mode==="supabase") await store.addGeneralMessage("assistant",reply,[],{mode:"fictional-simulation"});
+          return json({ok:true,fictional:true,reset:true,reply,realKnowledgeChanged:false,helpCardChanged:false});
+        }
+        const sim=simulateAutonomousRateUpdate();
+        if(store.mode==="supabase") await store.addGeneralMessage("assistant",sim.reply,[],{mode:"fictional-simulation"});
+        return json({ok:true,...sim});
       }
       if(url.pathname==="/api/general-to-client"&&req.method==="POST"){
         store.require("general_chat.use"); store.require("clients.edit");

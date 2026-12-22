@@ -694,3 +694,25 @@ test("Muse via MODEL_API_KEY tem prioridade e Cloudflare é reserva",async()=>{
     assert.equal(fetchCalled,false);
   }finally{ globalThis.fetch=originalFetch; }
 });
+
+test("simulação fictícia de atualização autônoma não toca base real nem Help Card",async()=>{
+  const env={DB:fakeDB()};
+  let r=await worker.fetch(req("/api/simulate-rate-update",{action:"run"}),env);
+  assert.equal(r.status,200);
+  let j=await r.json();
+  assert.equal(j.fictional,true);
+  assert.match(j.notice,/TESTE\/FICTÍCIO/);
+  assert.equal(j.change.before,10); assert.equal(j.change.after,9.75);
+  assert.equal(j.testBase.realKnowledgeChanged,false);
+  assert.equal(j.testBase.helpCardChanged,false);
+  assert.match(j.reply,/10,00% a\.a\. para 9,75% a\.a\./);
+  assert.match(j.reply,/sem nenhuma alteração/);
+  r=await worker.fetch(req("/api/simulate-rate-update",{action:"reset"}),env);
+  j=await r.json(); assert.equal(j.reset,true); assert.match(j.reply,/limpo/);
+  // Comando no chat geral também dispara (e limpar reverte).
+  r=await worker.fetch(req("/api/general-message",{text:"simular atualização fictícia de taxa"}),env);
+  j=await r.json(); assert.equal(j.mode,"fictional-simulation");
+  assert.match(j.reply,/TESTE\/FICTÍCIO/);
+  assert.match(HTML,/Simular atualização fictícia/);
+  assert.match(HTML,/simulate-rate-update/);
+});

@@ -914,3 +914,46 @@ export function shortSpokenReply(reply,requestText=""){
   if(text.length>260) text=text.slice(0,257).trim()+"…";
   return text;
 }
+
+// Simulação fictícia da rotina autônoma de atualização de taxas/normativos.
+// Fonte, banco e valores são inventados e marcados TESTE/FICTÍCIO. Nada aqui
+// lê e-mail real, altera Help Card ou grava na base real de conhecimento:
+// a "base de teste" é um objeto separado, descartável e reversível.
+export const FICTIONAL_RATE_NOTICE = [
+  "TESTE/FICTÍCIO — Comunicado bancário simulado (não é e-mail real).",
+  "Banco Exemplo Fictício informa: aquisição residencial, taxa pré-fixada",
+  "passa de 10,00% a.a. para 9,75% a.a. a partir da vigência fictícia.",
+].join(" ");
+export function parseFictionalRateNotice(notice=FICTIONAL_RATE_NOTICE){
+  const m=String(notice).match(/de\s+([\d.,]+)%\s*a\.a\.\s+para\s+([\d.,]+)%\s*a\.a\./i);
+  if(!m) return null;
+  const num=s=>Number(s.replace(/\./g,"").replace(",","."));
+  return {bank:"Banco Exemplo Fictício",product:"Aquisição residencial",
+    field:"Taxa pré-fixada",before:num(m[1]),after:num(m[2]),unit:"% a.a."};
+}
+export function simulateAutonomousRateUpdate(){
+  const change=parseFictionalRateNotice();
+  const testBase={area:"base-de-teste-ficticia",realKnowledgeChanged:false,
+    helpCardChanged:false,entries:[{...change,rate:change.after,
+      source:"TESTE/FICTÍCIO — comunicado bancário simulado",status:"teste"}]};
+  const fmt=v=>v.toFixed(2).replace(".",",")+"% a.a.";
+  const reply=[
+    "⚠️ TESTE/FICTÍCIO — simulação da atualização autônoma (nenhum e-mail real foi lido).",
+    `1. Comunicado fictício recebido: ${change.bank}, ${change.product.toLowerCase()}.`,
+    `2. Mudança detectada: ${change.field.toLowerCase()} de ${fmt(change.before)} para ${fmt(change.after)}.`,
+    "3. Atualizei só a base de teste fictícia, separada da base real.",
+    "4. Help Card e regras reais: sem nenhuma alteração.",
+    "Para limpar, diga: limpar simulação fictícia.",
+  ].join("\n");
+  return {fictional:true,notice:FICTIONAL_RATE_NOTICE,change,testBase,reply,
+    spokenReply:`Simulação fictícia feita: taxa de ${fmt(change.before)} para ${fmt(change.after)}, só na base de teste. Nada real foi alterado.`};
+}
+export function isFictionalSimulationCommand(text){
+  const t=norm(text);
+  if(/(limpar|apagar|desfazer|resetar).*(simulacao|teste).*(fictici|taxa|atualizacao)|limpar simulacao/.test(t)) return "reset";
+  if(/(simul|test).*(atualizacao|taxa|normativo).*(fictici|autonom)|atualizacao (autonoma )?ficticia/.test(t)) return "run";
+  return "";
+}
+export function fictionalSimulationResetReply(){
+  return "TESTE/FICTÍCIO limpo: a base de teste fictícia foi descartada. Help Card e regras reais continuam sem alteração.";
+}
