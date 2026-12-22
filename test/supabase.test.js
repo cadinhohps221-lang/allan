@@ -8,7 +8,7 @@ const operator = { id: "op-1", name: "Cadinho", email: "cadinho@exemplo.com", ro
 const operatorAllan = { id: "op-2", name: "Allan", email: "allan@exemplo.com", role: "consulta", active: true, permissions: [] };
 function fakeSupabase({knowledgeRows=null,clientData=null,initialDocuments=[]}={}) {
   const calls = [];
-  const memories = [];
+  const memories = []; const generalMsgs=[];
   const documents = [...initialDocuments];
   const client = { id: "client-1", legacy_id: 2, name: "Juliana Teste Pereira",
     triage_data: clientData || { ...emptyClient(), nome: "Juliana Teste Pereira" }, progress: 5, updated_at: "2026-12-21T00:00:00Z" };
@@ -56,15 +56,15 @@ function fakeSupabase({knowledgeRows=null,clientData=null,initialDocuments=[]}={
     if (url.includes("/rest/v1/knowledge_entries?")) {
       const all = knowledgeRows ?? [{
       id: "kb-1", bank: "Caixa", topic: "FGTS", title: "Quesito teste",
-      question: "Pode usar FGTS?", content: "Conteúdo de teste da base.", status: "active", approved_at: "2026-12-21T00:00:00Z", source_name: "Fonte teste" }];
+      question: "Pode usar FGTS?", content: "Conteúdo de teste da base.", status: "active", approved_at: "2026-12-21T00:00:00Z", source_name: "Fonte teste", source_type:"help_card", source_precedence:1 }];
       const u = new URL(url);
       const limit = Number(u.searchParams.get("limit") || all.length);
       const offset = Number(u.searchParams.get("offset") || 0);
       return json(all.slice(offset, offset + limit));
     }
-    if (url.includes("/rest/v1/general_messages?")) return json([]);
+    if (url.includes("/rest/v1/general_messages?")) return json(generalMsgs);
     if (url.endsWith("/rest/v1/general_messages") && opts.method === "POST") {
-      return json([{ id: "g-" + calls.length, ...JSON.parse(opts.body) }]);
+      const row={ id: "g-" + calls.length, ...JSON.parse(opts.body) }; generalMsgs.push(row); return json([row]);
     }
     if (url.includes("/rest/v1/assistant_memories")) {
       if (!opts.method || opts.method === "GET")
@@ -229,7 +229,7 @@ test("chat geral usa base de conhecimento sem contexto de cliente", async () => 
   const r = await worker.fetch(req("/api/general-message", { text: "Pode usar FGTS na Caixa?" }), env);
   assert.equal(r.status, 200);
   const j = await r.json();
-  assert.match(j.reply, /Quesito teste/);
+  assert.match(j.reply, /Conteúdo de teste/); assert.doesNotMatch(j.reply,/Fontes da base|Fonte teste/); assert.equal(j.canUseAsOrientation,false);
   assert.ok(!calls.some(c => c.url.includes("/rest/v1/clients")));
   const general = calls.filter(c => c.url.endsWith("/rest/v1/general_messages"))
     .map(c => JSON.parse(c.opts.body));
@@ -238,7 +238,7 @@ test("chat geral usa base de conhecimento sem contexto de cliente", async () => 
 });
 
 
-test("chat geral: embedding bge-m3, modelo 70B, JSON estruturado e fonte citada", async () => {
+test("chat geral FGTS estruturado: determinístico, sem fonte exibida", async () => {
   const { env, calls } = fakeSupabase();
   const models = [];
   env.AI = { run: async (model) => {
@@ -249,11 +249,11 @@ test("chat geral: embedding bge-m3, modelo 70B, JSON estruturado e fonte citada"
   const r = await worker.fetch(req("/api/general-message", { text: "Pode usar FGTS na Caixa?" }), env);
   const j = await r.json();
   assert.equal(r.status, 200, JSON.stringify(j));
-  assert.match(j.reply, /Resposta só da base/);
-  assert.match(j.reply, /Fonte teste/);
-  assert.deepEqual(models, ["@cf/baai/bge-m3", "@cf/meta/llama-3.3-70b-instruct-fp8-fast"]);
-  assert.equal(j.aiUsage.model, "@cf/meta/llama-3.3-70b-instruct-fp8-fast");
-  assert.ok(calls.some(c => c.url.includes("/rest/v1/rpc/match_knowledge")));
+  assert.match(j.reply, /Conteúdo de teste/);
+  assert.doesNotMatch(j.reply, /Fonte teste|Fontes da base/);
+  assert.deepEqual(models, []);
+  assert.equal(j.aiUsage, null);
+  assert.ok(!calls.some(c => c.url.includes("/rest/v1/rpc/match_knowledge")));
 });
 
 test("base: salvar gera embedding e sem aprovação fica rascunho", async () => {
@@ -307,8 +307,7 @@ test("Assistente geral conversa com base vazia e só bloqueia regra dinâmica", 
   assert.match(j.reply, /cadastre e aprove na base/);
   assert.match(j.reply, /aplique isso a algum cliente/);
   assert.equal(j.aiUsage, null);
-  assert.equal(models.length, beforeModels + 1); // só embedding da busca; nenhum modelo de chat inventa regra
-  assert.equal(models.at(-1), "@cf/baai/bge-m3");
+  assert.equal(models.length, beforeModels); // campo estruturado: nenhum modelo inventa regra
 });
 
 test("Assistente geral: falha/quota da IA usa fallback conversacional claro", async () => {
@@ -344,9 +343,9 @@ test("base operacional não libera regra dinâmica e resposta objeto não vira [
   r = await worker.fetch(req("/api/general-message", { text:"Qual é a ordem de precedência das fontes?" }), env);
   j = await r.json();
   assert.match(j.reply, /Help Card atual/);
-  assert.match(j.reply, /Índice Mestre/);
+  assert.doesNotMatch(j.reply, /Índice Mestre|Fontes da base/);
   assert.doesNotMatch(j.reply, /\[object Object\]/);
-  assert.equal(j.knowledge[0].source, "Índice Mestre");
+  assert.deepEqual(j.knowledge, []);
   assert.doesNotMatch(j.reply, /Segundo a base de conhecimento:/);
 });
 
@@ -413,8 +412,9 @@ test("histórico longo de processo colado no Assistente geral vira cliente, sem 
 test("base com 341 entradas: pagina sem truncar geral e filtra outro banco", async () => {
   const filler = Array.from({length: 338}, (_, i) => ({
     id: "kb-fill-" + i, bank: "Caixa", topic: "Help Card — aba Caixa",
-    subject: "Taxa", title: "Help Card Caixa — taxa " + i, question: "",
-    content: "Taxa de financiamento Caixa no Help Card, item " + i + ".",
+    subject: "Aquisição Residencial - SFH (SBPE)", product: "Aquisição Residencial - SFH (SBPE)",
+    title: "Help Card Caixa — Aquisição Residencial - SFH (SBPE)", question: "",
+    content: "Taxa: Balcão 11,49% a.a.\nPrazo: 120 a 420x",
     status: "active", approved_at: "2026-12-21T00:00:00Z",
     source_name: "Help Card da Julisa", source_type: "help_card", source_precedence: 1 }));
   const rows = [...filler,
@@ -447,8 +447,8 @@ test("base com 341 entradas: pagina sem truncar geral e filtra outro banco", asy
   let r = await worker.fetch(req("/api/general-message",
     { text:"Como organizar a pasta do cliente?" }), env);
   let j = await r.json();
-  assert.equal(j.knowledge[0]?.source, "Instrução Mestre", JSON.stringify(j));
-  assert.match(j.reply, /Fontes da base/);
+  assert.deepEqual(j.knowledge, []);
+  assert.doesNotMatch(j.reply, /Fontes da base|Instrução Mestre/);
   const pages = calls.filter(c => c.url.includes("/rest/v1/knowledge_entries?"));
   assert.ok(pages.some(c => c.url.includes("offset=200")), "busca paginou além de 200");
   // Dinâmica Caixa cita Help Card Caixa, sem trecho Itaú/Inter.
@@ -456,8 +456,9 @@ test("base com 341 entradas: pagina sem truncar geral e filtra outro banco", asy
     { text:"Qual a taxa de financiamento na Caixa pelo Help Card?" }), env);
   j = await r.json();
   assert.equal(j.mode, "knowledge", JSON.stringify(j));
-  assert.equal(j.knowledge[0]?.bank, "Caixa");
-  assert.match(j.reply, /Help Card da Julisa/);
+  assert.deepEqual(j.knowledge, []);
+  assert.match(j.reply, /11,49%/);
+  assert.doesNotMatch(j.reply, /Help Card|Fontes da base/);
   assert.doesNotMatch(j.reply, /Itaú|Inter/);
 });
 
@@ -492,4 +493,32 @@ test("reler documentos guardados atualiza Bruno para 100% sem duplicar", async (
   assert.equal(saved.triage_data.corretor, "Sem corretor");
   assert.equal(calls.filter(c => c.url.endsWith("/rest/v1/documents") && c.opts.method === "POST").length, 0);
   assert.equal(calls.filter(c => c.url.endsWith("/rest/v1/clients") && c.opts.method === "POST").length, 0);
+});
+
+test("pesquisa estruturada: Caixa/Itaú/Inter taxa, prazo, FGTS, continuação e fonte só a pedido", async () => {
+  const mk=(id,bank,product,content)=>({id,bank,product,topic:"Help Card",subject:product,
+    title:`Help Card ${bank} — ${product}`,question:"",content,status:"active",
+    approved_at:"2026-12-21T00:00:00Z",source_name:"Help Card da Julisa",source_type:"help_card",source_precedence:1});
+  const rows=[
+    mk("cx","Caixa","Aquisição Residencial - SFH (SBPE)","Taxa: SBPE\nPré-fixada:\nBalcão 11,49% a.a.\nRelacionamento 11,29% a.a.\nPrazo: 120 a 420x\nLTV: 80%"),
+    mk("cx-leilao","Caixa","Imóveis CAIXA/AMV (Leilão / Adjudicados)","Taxa: 99,99% a.a.\nPrazo: 1 a 2x"),
+    mk("it","Itaú","Aquisição Residencial - SFH / SFI: PF","Taxa: SAC PF (a.a. + TR):\n• Private: 12,89%\n• Não correntista (NCC): 14,85%\nPrazo Máx.: 12 a 420\nLTV: 80%"),
+    mk("in","Inter","Aquisição Residencial - Pessoa Física","Taxa (1): NOVA TAXA: 10,49% + IPCA\nPrazo: 24 a 420\nLTV: 75%"),
+    {id:"fg1",bank:null,product:null,topic:"Help Card — aba FGTS",subject:"Principais Modalidades de Utilização",
+     title:"Help Card FGTS",question:"",content:"Manual: x\nPrincipais Modalidades: 1. Aquisição de imóvel residencial. 2. Amortização ou liquidação. 3. Pagamento parcial das prestações.",
+     status:"active",approved_at:"2026-12-21T00:00:00Z",source_name:"Help Card da Julisa",source_type:"help_card",source_precedence:1},
+    {id:"fg2",bank:null,product:null,topic:"Help Card — aba FGTS",subject:"Requisitos do Trabalhador",
+     title:"Help Card FGTS",question:"",content:"Manual: x\nRequisitos do Trabalhador: 1. Ter 3 anos de trabalho sob o regime do FGTS.",
+     status:"active",approved_at:"2026-12-21T00:00:00Z",source_name:"Help Card da Julisa",source_type:"help_card",source_precedence:1}];
+  const { env } = fakeSupabase({ knowledgeRows: rows });
+  const ask=async text=>{const r=await worker.fetch(req("/api/general-message",{text}),env);return r.json();};
+  let j=await ask("Qual a taxa da Caixa?"); assert.match(j.reply,/11,49%/); assert.doesNotMatch(j.reply,/99,99|Fontes|Help Card/);
+  j=await ask("E no Itaú?"); assert.match(j.reply,/Itaú/); assert.match(j.reply,/12,89%/); assert.doesNotMatch(j.reply,/Caixa|11,49/);
+  j=await ask("Qual a taxa do Inter?"); assert.match(j.reply,/10,49% \+ IPCA/);
+  j=await ask("Qual a taxa do Inter?"); assert.match(j.reply,/10,49% \+ IPCA/);
+  j=await ask("Qual o prazo máximo do Itaú?"); assert.match(j.reply,/12 a 420 meses/);
+  j=await ask("E na Caixa?"); assert.match(j.reply,/120 a 420 meses/);
+  const f1=await ask("Como usar o FGTS?"); const f2=await ask("Como usar o FGTS?");
+  assert.equal(f1.reply,f2.reply); assert.match(f1.reply,/Aquisição de imóvel/); assert.match(f1.reply,/3 anos/);
+  j=await ask("Qual a fonte?"); assert.match(j.reply,/Help Card da Julisa/);
 });

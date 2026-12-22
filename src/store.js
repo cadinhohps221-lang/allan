@@ -1,4 +1,4 @@
-import { emptyClient, normalizeClientData, pendencias, progress, phaseOf, classifyDoc } from "./logic.js";
+import { emptyClient, normalizeClientData, pendencias, progress, phaseOf, classifyDoc, parseKnowledgeQuery, knowledgeProductMatches, extractKnowledgeField } from "./logic.js";
 
 export const REQUIREMENT_BY_DOC = {
   identificacao: "identificacao_cpf",
@@ -447,7 +447,7 @@ export class SupabaseStore {
     }
     return all;
   }
-  async searchKnowledge(query, embedding = null) {
+  async searchKnowledge(query, embedding = null, parsed = null) {
     this.require("knowledge.view");
     const today = new Date().toISOString().slice(0, 10);
     const current = r => r.status === "active" && r.approved_at &&
@@ -471,8 +471,26 @@ export class SupabaseStore {
       organizar:["estrutura","pasta"], documento:["pendencia"] };
     const terms = [...new Set([...baseTerms,
       ...baseTerms.flatMap(t => synonyms[t] || [])])].slice(0, 12);
-    const rows = await this.knowledgePages(
+    const rowsAll = await this.knowledgePages(
       "status=eq.active&approved_at=not.is.null&select=id,bank,product,topic,subject,title,question,content,valid_from,valid_until,source_id,source_name,source_type,source_url,source_precedence,approved_by,approved_at,status&order=source_precedence.asc.nullslast,updated_at.desc,id.asc");
+    const pq = parsed || parseKnowledgeQuery(query);
+    // Filtro rígido banco+produto+campo: Help Card estruturado primeiro,
+    // sem regra geral/leilão/outro banco poluindo a resposta.
+    if (pq.field === "fgts") {
+      return rowsAll.filter(current)
+        .filter(r => /fgts/.test(normalize(`${r.topic} ${r.subject}`)) && (r.source_precedence ?? 99) <= 2)
+        .map(r => ({ ...r, score: 100 - (r.source_precedence ?? 6) }))
+        .sort((a,b)=>b.score-a.score).slice(0,8);
+    }
+    if (pq.bank && pq.field) {
+      return rowsAll.filter(current)
+        .filter(r => normalize(r.bank) === normalize(pq.bank) &&
+          knowledgeProductMatches(r, pq.product) && extractKnowledgeField(r, pq.field))
+        .map(r => ({ ...r, score: 100 - (r.source_precedence ?? 6) * 5 }))
+        .sort((a,b)=>b.score-a.score || (a.source_precedence??99)-(b.source_precedence??99))
+        .slice(0,8);
+    }
+    const rows = rowsAll;
     // Banco citado na pergunta: trecho de outro banco não entra; entrada
     // geral (sem banco) continua valendo e a do banco certo ganha peso.
     const BANK_PATTERNS = [

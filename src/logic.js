@@ -611,6 +611,121 @@ export function isDynamicQuestion(text){
   if(!questionForm) return false;
   return /taxa|parcela|cet\b|juros|aprov|enquadramento|elegib|mcmv|minha casa|fgts|financia|percentual|prazo|idade|subsidio|entrada minima|valor (maximo|minimo)|limite.*(financia|renda|idade|valor)|banco.*(aceita|aceitam|exige|pede)|qual banco|documento.*(precisa|necessario|exigido)|regra|peculiaridade/.test(n);
 }
+
+// Pesquisa estruturada da base: banco + produto + campo. A fonte é usada
+// internamente; a resposta sintetiza o valor, sem colar trecho nem exibir fonte.
+const KB_BANKS=[["Caixa",/\bcaixa\b/],["Itaú",/\bitau\b/],["Inter",/\binter\b/],
+ ["Bradesco",/\bbradesco\b/],["Santander",/\bsantander\b/],["BRB",/\bbrb\b/],
+ ["Banco do Brasil",/\b(banco do brasil|b\. ?brasil|\bbb\b)/]];
+export function parseKnowledgeQuery(text,history=[]){
+ const n=norm(text).trim();
+ const bank=(KB_BANKS.find(([,re])=>re.test(n))||[])[0]||null;
+ let field=null;
+ if(/\btaxa|juros\b/.test(n)) field="taxa";
+ else if(/\bprazo\b/.test(n)) field="prazo";
+ else if(/\bltv|percentual financiad/.test(n)) field="ltv";
+ else if(/\btarifa\b/.test(n)) field="tarifa";
+ else if(/\bvalor minimo\b/.test(n)) field="valorMinimo";
+ else if(/\bfgts\b/.test(n)) field="fgts";
+ let product="aquisicao-residencial";
+ if(/portabilidade/.test(n)) product="portabilidade";
+ else if(/comercial/.test(n)) product="comercial";
+ else if(/terreno|lote/.test(n)&&!/constru/.test(n)) product="terreno";
+ else if(/constru/.test(n)) product="construcao";
+ else if(/garantia de imovel|home equity|real facil|credito com garantia/.test(n)) product="garantia";
+ else if(/pro ?cotista/.test(n)) product="pro-cotista";
+ else if(/mcmv|minha casa/.test(n)) product="mcmv";
+ else if(/leilao|adjudicad/.test(n)) product="leilao";
+ const asksSource=/qual (e )?a fonte|de onde (voce )?tirou|mostra a fonte|cita a fonte/.test(n);
+ const shortContinuation=n.length<=45&&/^(e|e no|e na|no|na|agora|e o|e a)\b/.test(n);
+ if(shortContinuation||(!field&&bank)||(field&&!bank)){
+   const prev=[...history].reverse().find(m=>m.role==="user"&&norm(m.text)!==n&&
+     /taxa|prazo|fgts|ltv|tarifa/.test(norm(m.text)));
+   if(prev){ const p=parseKnowledgeQuery(prev.text,[]);
+     return {bank:bank||p.bank,field:field||p.field,
+       product:/aquisicao|residencial|comercial|terreno|constru|portabilidade|garantia|cotista|mcmv|leilao/.test(n)?product:p.product,
+       asksSource,continuation:true}; }
+ }
+ return {bank,field,product,asksSource,continuation:false};
+}
+export function knowledgeProductMatches(entry,product){
+ const p=norm(`${entry?.product||""} ${entry?.subject||""}`);
+ if(!entry?.product) return false;
+ if(product==="aquisicao-residencial")
+   return /aquisicao residencial/.test(p)&&!/comercial|terreno|constru|portabilidade|garantia|cotista|mcmv|pmcmv|leilao|adjudicad|pessoa juridica|\bpj\b/.test(p);
+ if(product==="comercial") return /comercial/.test(p)&&!/pessoa juridica|\bpj\b/.test(p);
+ if(product==="terreno") return /terreno|lote/.test(p)&&!/constru|pessoa juridica|\bpj\b/.test(p);
+ if(product==="construcao") return /constru/.test(p);
+ if(product==="portabilidade") return /portabilidade/.test(p);
+ if(product==="garantia") return /garantia/.test(p);
+ if(product==="pro-cotista") return /pro ?cotista/.test(p);
+ if(product==="mcmv") return /mcmv|pmcmv/.test(p);
+ if(product==="leilao") return /leilao|adjudicad/.test(p);
+ return true;
+}
+const KB_LABELS=["taxa","prazo","ltv","amortizacao","despesas acessorias","valor minimo",
+ "valores min/max","tarifa","inclusao das despesas","requisitos","produtos disponiveis"];
+export function extractKnowledgeField(entry,field){
+ const lines=String(entry?.content||"").split("\n").map(x=>x.trim()).filter(Boolean);
+ const label={taxa:/^taxa(\s*\(\d+\))?\s*:/,prazo:/^prazo(\s*max\.?)?(\s*\(\d+\))?\s*:/,
+  ltv:/^ltv(\s*\(\d+\))?\s*:/,tarifa:/^tarifa(\s*\(\d+\))?\s*:/,
+  valorMinimo:/^valor minimo\s*:/}[field];
+ if(!label) return "";
+ const start=lines.findIndex(l=>label.test(norm(l)));
+ if(start<0) return "";
+ const out=[];
+ for(let i=start;i<lines.length&&out.length<18;i++){
+   const l=lines[i],nl=norm(l);
+   if(i>start&&KB_LABELS.some(k=>nl.startsWith(k+":")||nl.startsWith(k+" ("))) break;
+   if(i>start&&/^(obs\.|observacoes|propostas anteriores|minhas vantagens|preservacao da taxa|esta linha e|importante!|reciprocidade)/.test(nl)) break;
+   out.push(l);
+ }
+ let text=out.join("\n").replace(/^[^:]+:\s*/,"").trim();
+ if(field==="taxa"){
+   const kept=text.split("\n").filter(l=>/%|^(sbpe|pre-fixada|poupanca|cdi|sac|mix|juros poupanca|nova taxa|vigencia|comunicado)/i.test(norm(l))&&
+     !/equivalentes nominais|anterior:|preservacao/.test(norm(l)));
+   text=kept.slice(0,14).join("\n");
+   if(!/%/.test(text)) return "";
+ }
+ if(field==="prazo"){
+   const m=text.match(/(\d+)\s*a\s*(\d+)\s*x?/i)||text.match(/ate\s*(\d+)\s*(meses|x)?/i);
+   if(!m) return "";
+   return m[2]&&m[1].length<4?`${m[1]} a ${m[2]} meses`:`até ${m[1]} meses`;
+ }
+ return text.slice(0,900);
+}
+export function structuredKnowledgeReply(entries,q){
+ if(!q?.field) return null;
+ if(q.field==="fgts"){
+   const bySubject=s=>entries.find(e=>norm(e.subject).includes(s));
+   const mod=bySubject("modalidades"),req=bySubject("requisitos do trabalhador"),
+     imovel=bySubject("requisitos do imovel"),valor=bySubject("valor");
+   if(!mod){ const e=entries[0]; if(!e) return null;
+     return {reply:String(e.content||"").replace(/\s+/g," ").trim().slice(0,700),used:[e]}; }
+   const clean=e=>String(e?.content||"").split("\n").map(x=>x.trim())
+     .filter(x=>x&&!/^(manual:|acesse o manual|versao \d)/i.test(norm(x)))
+     .join(" ").replace(/\s+/g," ").slice(0,520);
+   const lines=["Dá pra usar o FGTS assim:",clean(mod)];
+   if(req) lines.push("Do trabalhador: "+clean(req));
+   if(imovel) lines.push("Do imóvel: "+clean(imovel));
+   if(valor) lines.push(clean(valor));
+   return {reply:lines.filter(Boolean).join("\n"),used:[mod,req,imovel,valor].filter(Boolean)};
+ }
+ if(!q.bank) return null;
+ const candidates=entries.filter(e=>norm(e.bank)===norm(q.bank)&&
+   knowledgeProductMatches(e,q.product)&&extractKnowledgeField(e,q.field))
+   .sort((a,b)=>(a.source_precedence??99)-(b.source_precedence??99));
+ const e=candidates[0]; if(!e) return null;
+ const value=extractKnowledgeField(e,q.field);
+ const productLabel={ "aquisicao-residencial":"aquisição residencial","comercial":"aquisição comercial",
+  "terreno":"terreno","construcao":"construção","portabilidade":"portabilidade",
+  "garantia":"crédito com garantia de imóvel","pro-cotista":"Pró-Cotista","mcmv":"MCMV","leilao":"leilão"}[q.product];
+ const fieldLabel={taxa:"taxa",prazo:"prazo",ltv:"LTV",tarifa:"tarifa",valorMinimo:"valor mínimo"}[q.field];
+ const reply=q.field==="prazo"
+   ? `No ${q.bank}, ${productLabel}, o prazo é de ${value}.`
+   : `No ${q.bank}, ${productLabel}, a ${fieldLabel} é:\n${value}`;
+ return {reply,used:[e]};
+}
 export function dynamicAnswer(d){
   const banco=d?.banco?` para ${d.banco}`:"";
   return ["Sobre taxa/parcela/FGTS/MCMV/aprovação: não localizado nas fontes atuais desta aplicação; a confirmar na fonte vigente.",
@@ -736,7 +851,7 @@ export function parseClientFieldUpdate(text){
   const fields=extract(raw);
   let value=field==="nascimento"?parseBirthDate(raw):(fields[field]||"");
   if(!value){
-    const after=raw.split(/\b(?:para|pra|como|:|=)\b/i).slice(1).join(" ").replace(/[.!?]+$/,"").trim();
+    const after=raw.split(/\b(?:para|pra|como|:|=)\b/i).join(" ").replace(/[.!?]+$/,"").trim();
     if(after&&after.length<=80&&!/^(atualiza|corrige|muda|altera)\b/i.test(after)) value=after;
   }
   if(field==="nascimento"&&value){

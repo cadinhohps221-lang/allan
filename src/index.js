@@ -1,6 +1,6 @@
 import { HTML } from "./ui.js";
 import { D1Store, SupabaseStore, HttpError } from "./store.js";
-import { emptyClient, extract, classifyDoc, pendencias, progress, correlate, ficha, whatsappMsg, norm, normalizeClientData, detectIntent, isExplicitAllClientsQuestion, dynamicAnswer, analystReply, clientsOverview, divergences, validateAiText, phaseOf, okItems, nextQuestion, parseOnlyName, confirmationAnswer, isGreeting, isGeneralKnowledgeQuestion, isGenericClientName, classifyContext, isConversationalGeneral, isDynamicQuestion, needsKnowledge, parseMemoryCommand, generalFallbackReply, dynamicGuardReply, validateGeneralAiText, isClientNavigationCommand, greetingReply, parseClientFolderCommand, parseClientFieldUpdate, parseBirthDate, parseClientTargetName, matchClientByName, shortSpokenReply } from "./logic.js";
+import { emptyClient, extract, classifyDoc, pendencias, progress, correlate, ficha, whatsappMsg, norm, normalizeClientData, detectIntent, isExplicitAllClientsQuestion, dynamicAnswer, analystReply, clientsOverview, divergences, validateAiText, phaseOf, okItems, nextQuestion, parseOnlyName, confirmationAnswer, isGreeting, isGeneralKnowledgeQuestion, isGenericClientName, classifyContext, isConversationalGeneral, isDynamicQuestion, needsKnowledge, parseMemoryCommand, generalFallbackReply, dynamicGuardReply, validateGeneralAiText, isClientNavigationCommand, greetingReply, parseClientFolderCommand, parseClientFieldUpdate, parseBirthDate, parseClientTargetName, matchClientByName, shortSpokenReply, parseKnowledgeQuery, structuredKnowledgeReply } from "./logic.js";
 
 const capFirst = s => s ? s[0].toUpperCase()+s.slice(1) : s;
 const json = (o, status=200) => new Response(JSON.stringify(o), {status, headers:{"content-type":"application/json; charset=utf-8"}});
@@ -174,17 +174,19 @@ async function generalKnowledgeReply(env, store, text){
   const conversational=isConversationalGeneral(text);
   // Nome/personalidade/memória/saudação/papo: conversa, sem buscar nem citar
   // base. Base só quando a pergunta pede regra/procedimento/fonte.
-  const shouldSearch=needsKnowledge(text);
-  const embedding=shouldSearch&&store.mode==="supabase"?await embedText(env,text):null;
-  let entries=shouldSearch?await store.searchKnowledge(text,embedding):[];
-  // Limiar de relevância: não anexar fonte só porque a busca retornou algo.
-  entries=entries.filter(e=>(e.score??99)>=10||
-    (isAuthoritativeDynamicEntry(e)&&(e.score??0)>=6));
   let history=[];
   if(store.mode==="supabase"){
-    try{ history=(await store.generalMessages()).slice(-8); }catch{ history=[]; }
-    await store.addGeneralMessage("user",text,[],{embedding_model:embedding?AI_MODELS.embedding:null});
+    try{ history=(await store.generalMessages()).slice(-12); }catch{ history=[]; }
   }
+  const parsed=parseKnowledgeQuery(text,history);
+  const shouldSearch=needsKnowledge(text)||parsed.continuation||parsed.asksSource;
+  const searchText=parsed.field?`${parsed.field} ${parsed.product} ${parsed.bank||""}`:text;
+  const embedding=shouldSearch&&store.mode==="supabase"&&!parsed.field?await embedText(env,searchText):null;
+  let entries=shouldSearch?await store.searchKnowledge(searchText,embedding,parsed):[];
+  entries=entries.filter(e=>(e.score??99)>=10||
+    (isAuthoritativeDynamicEntry(e)&&(e.score??0)>=6));
+  if(store.mode==="supabase")
+    await store.addGeneralMessage("user",text,[],{embedding_model:embedding?AI_MODELS.embedding:null});
   const historyMessages=history
     .filter(m=>!String(m.text||"").includes("[object Object]") &&
       !String(m.text||"").startsWith("Segundo a base de conhecimento:"))
@@ -212,6 +214,23 @@ async function generalKnowledgeReply(env, store, text){
     if(store.mode==="supabase") await store.addGeneralMessage("assistant",reply,[],{mode:"conversation"});
     return {reply,entries:[],usage:null,mode:"conversation",canUseAsOrientation:false,spokenReply:shortSpokenReply(reply,text)};
   }
+  const structured=structuredKnowledgeReply(entries,parsed);
+  if(parsed.asksSource){
+    const used=structured?.used||entries.slice(0,1);
+    reply=used.length?`A fonte é: ${used.map(e=>e.source_name||e.title).join("; ")}.`:
+      "Não localizado nas fontes atuais; a confirmar.";
+    if(store.mode==="supabase") await store.addGeneralMessage("assistant",reply,used.map(e=>e.id),{mode:"source"});
+    return {reply,entries:[],usage:null,mode:"source",canUseAsOrientation:false,spokenReply:reply};
+  }
+  if(structured){
+    if(store.mode==="supabase") await store.addGeneralMessage("assistant",structured.reply,structured.used.map(e=>e.id),{mode:"knowledge-structured"});
+    return {reply:structured.reply,entries:[],usage:null,mode:"knowledge",canUseAsOrientation:false,spokenReply:shortSpokenReply(structured.reply,text)};
+  }
+  if(parsed.field&&parsed.field!=="fgts"&&parsed.bank){
+    reply=`Não localizado nas fontes atuais para ${parsed.bank} nesse produto/campo; a confirmar.`;
+    if(store.mode==="supabase") await store.addGeneralMessage("assistant",reply,[],{mode:"dynamic-guard"});
+    return {reply,entries:[],usage:null,mode:"dynamic-guard",canUseAsOrientation:false,spokenReply:reply};
+  }
   const dynamicEntries=dynamic?entries.filter(isAuthoritativeDynamicEntry):entries;
   if(dynamic&&!dynamicEntries.length){
     mode="dynamic-guard";
@@ -229,10 +248,9 @@ async function generalKnowledgeReply(env, store, text){
       .split("\n").map(x=>x.replace(/^[-#*>\s]+/,"").trim())
       .filter(x=>x&&!/^(nota|fonte|versão|atualizado)/i.test(x))
       .slice(0,3).join(" ").replace(/\s+/g," ").slice(0,300);
-    reply="Pelo que está na base:\n"+usableEntries.slice(0,2).map((e,i)=>
-      `${i+1}. ${cleanExcerpt(e)}`).join("\n")+"\n\nFontes da base:\n"+usableEntries.slice(0,2).map((e,i)=>`${i+1}. ${sourceLine(e)}`).join("\n");
+    reply=cleanExcerpt(usableEntries[0]);
     const result=await runAi(env,{important:true,maxTokens:650,temperature:0.1,messages:[
-      {role:"system",content:PERSONALITY+memoryBlock+" Você é o Analista de Processos em chat geral, sem nenhum dado de cliente. Responda em pt-BR, em linguagem clara e direta, no máximo 8 linhas, sem copiar trechos crus da base e sem despejar texto irrelevante. Use o histórico só para manter o contexto da conversa; nunca cite nome/dado de cliente que apareça no histórico numa pergunta geral/procedimento. Responda somente JSON válido {\"resposta\":\"...\",\"fontes\":[\"id\"]}. Para regra dinâmica/factual de banco, taxa, parcela, CET, FGTS, MCMV, prazo, elegibilidade, aprovação ou peculiaridade bancária, use só os trechos fornecidos e cite no campo fontes os IDs exatos fornecidos (copie o id inteiro); se não estiver no trecho, diga: não localizado nas fontes atuais; a confirmar. Para saudação, organização do trabalho, uso da ferramenta ou ajuda genérica, converse normalmente e não force a base. Não invente dado nem regra. Liste em números quando listar."},
+      {role:"system",content:PERSONALITY+memoryBlock+" Você é o Analista de Processos em chat geral, sem nenhum dado de cliente. Responda em pt-BR, em linguagem clara e direta, no máximo 8 linhas, sem copiar trechos crus da base, sem despejar texto irrelevante, sem mencionar fonte/base e respondendo direto o valor/regra perguntado. Use o histórico só para manter o contexto da conversa; nunca cite nome/dado de cliente que apareça no histórico numa pergunta geral/procedimento. Responda somente JSON válido {\"resposta\":\"...\",\"fontes\":[\"id\"]}. Para regra dinâmica/factual de banco, taxa, parcela, CET, FGTS, MCMV, prazo, elegibilidade, aprovação ou peculiaridade bancária, use só os trechos fornecidos e cite no campo fontes os IDs exatos fornecidos (copie o id inteiro); se não estiver no trecho, diga: não localizado nas fontes atuais; a confirmar. Para saudação, organização do trabalho, uso da ferramenta ou ajuda genérica, converse normalmente e não force a base. Não invente dado nem regra. Liste em números quando listar."},
       ...(text.length>25?[]:historyMessages),
       {role:"user",content:`${operatorName?`Operador: ${operatorName}\n`:""}Mensagem: ${text}\n\nTrechos aprovados da base:\n${usableEntries.map(e=>`[id=${e.id}; banco=${e.bank||"geral"}; produto=${e.product||"geral"}; assunto=${e.subject||e.topic}] ${e.title}: ${String(e.content||"").slice(0,1400)}`).join("\n\n")}`} ]});
     if(result){
@@ -255,7 +273,7 @@ async function generalKnowledgeReply(env, store, text){
            !/não localizado nas fontes atuais/i.test(txt))
           shown=usableEntries.slice(0,1);
         entries=shown;
-        reply=shown.length?txt+"\n\nFontes da base:\n"+shown.map((e,i)=>`${i+1}. ${sourceLine(e)}`).join("\n"):txt;
+        reply=txt;
       }
     }
   }else if(dynamic){
@@ -271,11 +289,11 @@ async function generalKnowledgeReply(env, store, text){
     if(txt){ reply=txt; usage=result.usage; mode="conversation-ai"; }
     else { reply=generalFallbackReply(text,operatorName,history.length); mode="conversation-fallback"; }
   }
-  const shownEntries=mode==="knowledge"?entries.slice(0,2):[];
+  const shownEntries=[]; const internalEntries=mode==="knowledge"?entries.slice(0,2):[];
   if(store.mode==="supabase")
-    await store.addGeneralMessage("assistant",reply,shownEntries.map(e=>e.id),{ai_usage:usage,mode});
+    await store.addGeneralMessage("assistant",reply,internalEntries.map(e=>e.id),{ai_usage:usage,mode});
   return {reply,entries:shownEntries,usage,mode,
-    canUseAsOrientation:mode==="knowledge"&&shownEntries.length>0,
+    canUseAsOrientation:false,
     spokenReply:shortSpokenReply(reply,text)};
 }
 function makeStore(env, req){
